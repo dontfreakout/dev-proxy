@@ -4,7 +4,6 @@ set -e
 VERSION=1.3.0-dev.1
 NETWORK_NAME=proxy_network
 CONTAINER_NAME=dev-proxy
-IMAGE_NAME=dontfreakout/dev-proxy:latest
 CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/dev-proxy
 USER_ID=$(id -u)
 SCRIPT_URL=https://raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh
@@ -20,7 +19,7 @@ _usage() {
 	Starts a dev-proxy container
 
 	${bold}Commands:${normal}
-	  list					   List currently available vhost urls
+	  list                     List currently available vhost urls
 	  stop                     Stop the container
 	  update                   Update the proxy container
 	  uninstall                Remove the proxy container and network
@@ -90,12 +89,13 @@ _update_script() {
 # Check if docker image is up to date, ignore latest tag
 _check_image_version() {
 		REMOTE_VERSION=$(curl -s $CONTAINER_TAGS_URL | perl -nle'print $& while m{"name":\s*"\K[^"]+}g' | grep -v "latest" | sort -V | tail -n 1)
-		LOCAL_VERSION=$( $RUNNER inspect --format="{{.Config.Labels.version}}" "$CONTAINER_NAME" 2>/dev/null )
+		# No container (first start) is no error: "set -e" must not end the script here.
+		LOCAL_VERSION=$( $RUNNER inspect --format="{{.Config.Labels.version}}" "$CONTAINER_NAME" 2>/dev/null ) || LOCAL_VERSION=
 
     # If no local version, pull image
     if [ -z "$LOCAL_VERSION" ]; then
         echo "No local version found. Pulling latest image."
-        $RUNNER pull $IMAGE_NAME
+        $RUNNER pull "$(_image_name)"
         return
     fi
 
@@ -107,7 +107,7 @@ _check_image_version() {
     # If local version is less than remote version and remote short version is same as script version, pull image
     if [ $? = 1 ] && [ "${REMOTE_VERSION%.*}" = "${VERSION%.*}" ]; then
         echo "Pulling latest image"
-        $RUNNER pull $IMAGE_NAME
+        $RUNNER pull "$(_image_name)"
     fi
 }
 
@@ -136,24 +136,23 @@ _version_compare() {
     echo "$@" | awk -F. '{ printf("%d%03d%03d%03d\n", $1,$2,$3,$4); }';
 }
 
-
 _network_exists() {
-	if ! $RUNNER network inspect $NETWORK_NAME >/dev/null 2>&1; then
+	$RUNNER network inspect "$NETWORK_NAME" >/dev/null 2>&1
+}
+
+_ensure_network() {
+	if ! _network_exists; then
 		echo "Network $NETWORK_NAME not found. Creating..."
-		$RUNNER network create $NETWORK_NAME
+		$RUNNER network create "$NETWORK_NAME"
 	fi
 }
 
 _container_exists() {
-	if $RUNNER container inspect $CONTAINER_NAME >/dev/null 2>&1; then
-		return 0
-	else
-		return 1
-	fi
+	$RUNNER container inspect "$CONTAINER_NAME" >/dev/null 2>&1
 }
 
 _is_podman_rootless() {
-	if [ -S /run/user/${USER_ID}/podman/podman.sock ]; then
+	if [ -S "/run/user/${USER_ID}/podman/podman.sock" ]; then
 		#echo "Podman rootless detected"
 		return 0
 	else
@@ -162,74 +161,80 @@ _is_podman_rootless() {
 }
 
 _is_container_running() {
-	CONTAINER_STATE=$($RUNNER inspect --format="{{.State.Status}}" $CONTAINER_NAME 2>/dev/null)
-	if [ "$CONTAINER_STATE" == "running" ]; then
-		return 0
-	else
-		return 1
+	CONTAINER_STATE=$($RUNNER inspect --format="{{.State.Status}}" "$CONTAINER_NAME" 2>/dev/null) || return 1
+	[ "$CONTAINER_STATE" = running ]
+}
+
+# Unit tests replace this check.
+_check_socket() {
+	if [ ! -S "$SOCKET" ]; then
+		echo "Socket ${SOCKET} not found" >&2
+		exit 1
 	fi
 }
 
 ############################### Runner Config #########################################
 
-_podman_config() {
-	RUNNER=podman
-
-	if _is_podman_rootless; then
-		SOCKET=/run/user/${USER_ID}/podman/podman.sock
-		SECURE_PORT=${SECURE_PORT:-8443}
-		INSECURE_PORT=${INSECURE_PORT:-8080}
+# Sets RUNNER (podman when it is on PATH, else docker) and SOCKET, and sets
+# the ports that no option set: 8080/8443 for rootless Podman, 80/443 else.
+_runtime_config() {
+	if command -v podman >/dev/null 2>&1; then
+		RUNNER=podman
+		if _is_podman_rootless; then
+			SOCKET=/run/user/${USER_ID}/podman/podman.sock
+			SECURE_PORT=${SECURE_PORT:-8443}
+			INSECURE_PORT=${INSECURE_PORT:-8080}
+		else
+			SOCKET=/run/podman/podman.sock
+		fi
+	elif command -v docker >/dev/null 2>&1; then
+		RUNNER=docker
+		SOCKET=/var/run/docker.sock
 	else
-		SOCKET=/run/podman/podman.sock
+		echo "Neither podman nor docker executable found in PATH" >&2
+		exit 1
 	fi
+	SECURE_PORT=${SECURE_PORT:-443}
+	INSECURE_PORT=${INSECURE_PORT:-80}
 }
 
-_docker_config() {
-	RUNNER=docker
-	SOCKET=/var/run/docker.sock
-	SECURE_PORT=${SECURE_PORT:-443}
-	INSECURE_PORT=${INSECURE_PORT:-080}
+# Testers run the dev image with DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:dev.
+_image_name() {
+	echo "${DEV_PROXY_IMAGE:-dontfreakout/dev-proxy:latest}"
+}
+
+# Sets RUN_ARGS to the arguments of the container run command. Old scripts
+# and other launchers create the container with the same arguments: keep their order.
+_compose_run_args() {
+	RUN_ARGS=(run -d --name "$CONTAINER_NAME" --net "$NETWORK_NAME" --security-opt label=disable
+		-p "$INSECURE_PORT:$INSECURE_PORT" -p "$SECURE_PORT:$SECURE_PORT"
+		-e HTTP_PORT="$INSECURE_PORT" -e HTTPS_PORT="$SECURE_PORT" -e AUTOCERT=shared
+		-v "$SOCKET:/tmp/docker.sock:ro" -v "$CONFIG_DIR/certs:/etc/nginx/certs:z" "$(_image_name)")
+}
+
+# Prints "-t" when file descriptor <fd> (default 1, stdout) is a terminal, so
+# that "exec" gets a TTY only then ("exec -it" fails without a terminal).
+# In "$(...)" stdout is a pipe, so pass a copy of the real stdout:
+#   { flag=$(_exec_tty_flag 3); } 3>&1
+_exec_tty_flag() { # [fd]
+	if [ -t "${1:-1}" ]; then
+		echo -t
+	fi
 }
 
 ############################### Commands #########################################
 
 _init() {
-	if command -v podman >/dev/null 2>&1; then
-		_podman_config
-	elif command -v docker >/dev/null 2>&1; then
-		_docker_config
-	else
-		echo "Neither podman nor docker executable found in PATH" >&2
-		exit 1
-	fi
-
-	if [ ! -S ${SOCKET} ]; then
-		echo "Socket ${SOCKET} not found" >&2
-		exit 1
-	fi
-
-	if [ ! -d ${CONFIG_DIR} ]; then
-		mkdir -p ${CONFIG_DIR}
-	fi
+	_runtime_config
+	_check_socket
+	mkdir -p "$CONFIG_DIR/certs"
 }
 
 _update() {
 	_uninstall
 	_update_script
-	$RUNNER pull $IMAGE_NAME
-	_migrate
+	$RUNNER pull "$(_image_name)"
 	_start
-}
-
-_migrate() {
-	if [ ! -d "${CONFIG_DIR}/certs/" ]; then
-  		mkdir -p "${CONFIG_DIR}/certs"
-	fi
-
-	# move root cert to new location
-	if [ -f "${CONFIG_DIR}/rootCA.pem" ]; then
-		mv "${CONFIG_DIR}/rootCA.*" "${CONFIG_DIR}/certs/"
-	fi
 }
 
 _uninstall() {
@@ -246,10 +251,14 @@ _uninstall() {
 }
 
 _show_vhosts() {
+	local tty_flag
 	if _is_container_running; then
 		echo "Showing available vhosts"
 		echo "-----------------------------------------------"
-		$RUNNER exec -it "$CONTAINER_NAME" /bin/bash -c "/app/show-vhosts.sh"
+		{ tty_flag=$(_exec_tty_flag 3); } 3>&1
+		# show-vhosts.sh exits non-zero when there are no vhosts, after its message.
+		# shellcheck disable=SC2086 # no flag or one flag
+		$RUNNER exec $tty_flag "$CONTAINER_NAME" /bin/bash -c "/app/show-vhosts.sh" || true
 		echo "-----------------------------------------------"
 		echo "You can see the list of vhosts at http://localhost:${INSECURE_PORT} or https://localhost:${SECURE_PORT}"
 	else
@@ -265,52 +274,65 @@ _stop() {
 }
 
 _start() {
-	_network_exists
+	_ensure_network
 
 	if ! _container_exists; then
-  	echo "Container $CONTAINER_NAME not found. Creating..."
-  	_full_start
-  	exit 0
-  fi
-
-  if ! _is_container_running; then
-  	echo "Container $CONTAINER_NAME not running. Starting..."
-  	$RUNNER start "$CONTAINER_NAME"
-  	exit 0
-  else
-  	echo "Container $CONTAINER_NAME already running"
-  fi
+		echo "Container $CONTAINER_NAME not found. Creating..."
+		_full_start
+	elif ! _is_container_running; then
+		echo "Container $CONTAINER_NAME not running. Starting..."
+		$RUNNER start "$CONTAINER_NAME"
+	else
+		echo "Container $CONTAINER_NAME already running"
+	fi
 }
 
 _full_start() {
-	$RUNNER run -d --name "$CONTAINER_NAME" --net "$NETWORK_NAME" --security-opt label=disable -p "${INSECURE_PORT}:${INSECURE_PORT}" -p "${SECURE_PORT}:${SECURE_PORT}" -e HTTP_PORT="${INSECURE_PORT}" -e HTTPS_PORT="${SECURE_PORT}" -e AUTOCERT=shared -v "${SOCKET}:/tmp/docker.sock:ro" -v "${CONFIG_DIR}/certs:/etc/nginx/certs:z" $IMAGE_NAME
+	_compose_run_args
+	$RUNNER "${RUN_ARGS[@]}"
 }
 
-_parse_args() {
-	VALID_ARGS=$(getopt -o s:i:n:c:hv -l secure:,insecure:,network,container,help,version --name "$0" -- "$@")
-	if [[ $? -ne 0 ]]; then
-		exit 1
-	fi
+############################### Arguments #########################################
 
-	eval set -- "$VALID_ARGS"
-	while [ : ]; do
-		case "$1" in
-		-s | --secure)
-			SECURE_PORT="$2"
-			shift 2
+_arg_error() { # <message>
+	echo "$0: $1" >&2
+	echo "Run '$0 --help' for help." >&2
+	exit 1
+}
+
+# Sets SECURE_PORT, INSECURE_PORT, NETWORK_NAME and CONTAINER_NAME from the
+# options, and COMMAND (empty when there is none). The command can come
+# before, between or after the options. An option value can be given as
+# "-s V", "-sV", "--secure V" or "--secure=V". Plain bash, because the BSD
+# getopt of macOS has no long options.
+_parse_args() {
+	local option value
+	COMMAND=
+	while [ $# -gt 0 ]; do
+		option=$1
+		value=
+		case "$option" in
+		-s | -i | -n | -c | --secure | --insecure | --network | --container)
+			[ -n "${2-}" ] || _arg_error "option $option needs a value"
+			value=$2
+			shift
 			;;
-		-i | --insecure)
-			INSECURE_PORT="$2"
-			shift 2
+		-[sinc]?*)
+			value=${option#-?}
+			option=${option%"$value"}
 			;;
-		-n | --network)
-			NETWORK_NAME="$2"
-			shift 2
+		--secure=* | --insecure=* | --network=* | --container=*)
+			value=${option#*=}
+			option=${option%%=*}
+			[ -n "$value" ] || _arg_error "option $option needs a value"
 			;;
-		-c | --container)
-			CONTAINER_NAME="$2"
-			shift 2
-			;;
+		esac
+
+		case "$option" in
+		-s | --secure) SECURE_PORT=$value ;;
+		-i | --insecure) INSECURE_PORT=$value ;;
+		-n | --network) NETWORK_NAME=$value ;;
+		-c | --container) CONTAINER_NAME=$value ;;
 		-h | --help)
 			_usage
 			exit 0
@@ -319,44 +341,42 @@ _parse_args() {
 			echo "dev-proxy version $VERSION"
 			exit 0
 			;;
-		--)
-			shift
-			break
+		list | stop | update | uninstall)
+			[ -z "$COMMAND" ] || _arg_error "only one command is allowed: $COMMAND, $option"
+			COMMAND=$option
 			;;
-		*)
-			echo "Internal error!"
-			exit 1
-			;;
+		-*) _arg_error "unknown option $option" ;;
+		*) _arg_error "unknown command $option" ;;
 		esac
+		shift
 	done
 }
 
-_parse_args "$@"
+############################### Main #########################################
 
-_init
+# Checks for updates on every second run, on average.
+_maybe_check_for_updates() {
+	if [ $((RANDOM % 2)) -eq 0 ]; then
+		_check_for_updates
+	fi
+}
 
-# Check for updates in random intervals
-if [ $((RANDOM % 2)) -eq 0 ]; then
-	_check_for_updates
+main() {
+	_parse_args "$@"
+	_init
+	_maybe_check_for_updates
+
+	case "$COMMAND" in
+	list) _show_vhosts ;;
+	update) _update ;;
+	uninstall) _uninstall ;;
+	stop) _stop ;;
+	*) _start ;;
+	esac
+}
+
+# Run main when the script is executed or read from stdin ("curl ... | bash"),
+# but not when it is sourced (unit tests).
+if [ "${BASH_SOURCE[0]-}" = "$0" ] || [ -z "${BASH_SOURCE[0]-}" ]; then
+	main "$@"
 fi
-
-case "$1" in
-list)
-	_show_vhosts
-	exit 0
-	;;
-update)
-	_update
-	exit 0
-	;;
-uninstall)
-	_uninstall
-	exit 0
-	;;
-stop)
-	_stop
-	exit 0
-	;;
-esac
-
-_start
