@@ -1,2 +1,2 @@
-dockergen: docker-gen -watch -notify "/app/notify-listener.sh" /app/nginx.tmpl /etc/nginx/conf.d/default.conf
-nginx: nginx
+dockergen: docker-gen -watch -wait 100ms:500ms -event-filter event=connect -event-filter event=disconnect -notify "/app/notify-listener.sh" "/app/nginx.tmpl;/app/dev-proxy.tmpl" /etc/nginx/conf.d/default.conf
+nginx: nginx -g "daemon off;"

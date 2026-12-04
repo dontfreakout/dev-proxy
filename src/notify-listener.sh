@@ -6,9 +6,9 @@ _reload_nginx() {
 }
 
 if [ -n "$AUTOCERT" ]; then
-    ./auto-cert.sh
+    /app/auto-cert.sh
 fi
 
-./show-vhosts.sh --json > html/vhosts.json
+/app/show-vhosts.sh --json > /app/html/vhosts.json
 
 _reload_nginx

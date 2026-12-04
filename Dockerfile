@@ -1,33 +1,36 @@
-FROM nginxproxy/nginx-proxy:1.2.2
-LABEL version="1.2.12"
+FROM nginxproxy/nginx-proxy:1.11.8@sha256:6beb526d2ade3ade6581a7e0718369bb875a92379c182bf87d3556e7d268f39b
+LABEL version="1.3.0-dev.1"
 
-# Debian 11 (bullseye) is end-of-life, its packages moved to archive.debian.org
-RUN sed -i 's#http://deb.debian.org#http://archive.debian.org#g' /etc/apt/sources.list && \
-    apt-get update && apt-get install -y \
+# Keeps the 1.2.x behavior and silences the upstream startup warning
+ENV TRUST_DOWNSTREAM_PROXY=true
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     jq \
     && rm -rf /var/lib/apt/lists/*
 
 COPY ./src/dev_proxy.conf /etc/nginx/conf.d/dev_proxy.conf
 
-# New files for dynamic vhost page
-
+# Vhost page
 COPY ./src/html /app/html
 
 RUN mkdir -p /etc/nginx/certs && \
     ln -s /etc/nginx/certs /app/html/certs
 
-# Original file copies
-COPY ./src/auto-cert.sh /app/
-COPY ./src/notify-listener.sh /app/
-COPY ./src/Procfile /app/
-COPY ./src/nginx.tmpl /app/
-COPY ./src/show-vhosts.sh /app/
+COPY ./src/dev-proxy.tmpl \
+     ./src/auto-cert.sh \
+     ./src/notify-listener.sh \
+     ./src/show-vhosts.sh \
+     ./src/dev-proxy-entrypoint.sh \
+     ./src/Procfile \
+     /app/
+RUN chmod +x /app/*.sh
 
-# Permissions
-RUN chmod +x /app/auto-cert.sh
-RUN chmod +x /app/notify-listener.sh
-RUN chmod +x /app/show-vhosts.sh
+# Checked one-line edits to the upstream template: the build fails if one
+# does not apply.
+COPY ./src/build/edit-template.sh /tmp/edit-template.sh
+RUN bash /tmp/edit-template.sh /app/nginx.tmpl && rm /tmp/edit-template.sh
 
-# Find 'exec "$@"' in the original entrypoint.sh and prepend it with
-RUN sed -Ei 's/^(exec "\$@")$/if [ -n "\$AUTOCERT" ]; then\n  .\/auto-cert.sh;\nfi\n\1/g' /app/docker-entrypoint.sh
-RUN sed -Ei 's/(\(coalesce\s)(\$certName)(\s\$vhostCert\))/\1\$globals.Env.AUTOCERT \2\3/gm' /app/nginx.tmpl
+# A new ENTRYPOINT resets the inherited CMD, so declare the upstream one again
+# (the upstream entrypoint runs its init only for this exact command).
+ENTRYPOINT ["/app/dev-proxy-entrypoint.sh"]
+CMD ["forego", "start", "-r"]
