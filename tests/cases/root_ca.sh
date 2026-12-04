@@ -81,6 +81,7 @@ assert_eq 1 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "missing root: one lin
 assert_contains "$out" "status=missing" "missing root is reported"
 
 # 6. A failed openssl step keeps the old shared certificate
+# shellcheck disable=SC2034 # read by the harness
 DP_ROOTCA=RootCa
 dp_setup
 dp_proxy_up

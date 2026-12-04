@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, master]
+  push:
+    branches: [master]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: make lint
+
+  # Runs for pull requests to master and pushes to master only. When release.yml
+  # calls this workflow (a tag push), the job is skipped: release.yml has its
+  # own guard job.
+  version-guard:
+    if: >-
+      (github.event_name == 'pull_request' && github.base_ref == 'master') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/master')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: ci/check-version.sh --stable
+
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: /bin/bash tests/unit/run.sh
+
+  integration:
+    name: integration (${{ matrix.runner }}, ${{ matrix.ports }} ports)
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        ports: [default, high]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      # Every script version prefers Podman when it finds it. These runs test the Docker engine.
+      - name: Remove Podman
+        run: sudo apt-get remove -y podman
+      - run: make build
+      - name: Test on ports 80 and 443
+        if: ${{ matrix.ports == 'default' }}
+        run: make test
+      - name: Test on ports 18080 and 18443
+        if: ${{ matrix.ports == 'high' }}
+        run: make test
+        env:
+          DP_HTTP_PORT: '18080'
+          DP_HTTPS_PORT: '18443'
+
+  integration-podman:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start the rootless Podman socket
+        run: |
+          if ! systemctl --user enable --now podman.socket; then
+            echo "systemd user session not available: starting podman system service"
+            mkdir -p "/run/user/$(id -u)/podman"
+            nohup podman system service --time=0 "unix:///run/user/$(id -u)/podman/podman.sock" >/tmp/podman-service.log 2>&1 &
+          fi
+          for _ in $(seq 1 30); do
+            [ -S "/run/user/$(id -u)/podman/podman.sock" ] && exit 0
+            sleep 1
+          done
+          echo "Podman socket did not appear" >&2
+          exit 1
+      - run: make build ENGINE=podman
+      # Rootless Podman cannot bind ports below 1024.
+      - run: make test DP_ENGINE=podman
+        env:
+          DP_HTTP_PORT: '18080'
+          DP_HTTPS_PORT: '18443'
+
+  differential:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: make build
+      - run: make diff-test

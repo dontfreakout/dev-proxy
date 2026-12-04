@@ -42,8 +42,8 @@ done
 }
 
 _generate_root_cert() {
-  openssl req -x509 -nodes -new -sha256 -days 3650 -newkey rsa:2048 -keyout ${ROOT_CA_PATH}.key -out ${ROOT_CA_PATH}.pem -subj "/C=CZ/CN=Local-Dev-Root-CA" &&
-  openssl x509 -outform pem -in ${ROOT_CA_PATH}.pem -out ${ROOT_CA_PATH}.crt
+  openssl req -x509 -nodes -new -sha256 -days 3650 -newkey rsa:2048 -keyout "${ROOT_CA_PATH}.key" -out "${ROOT_CA_PATH}.pem" -subj "/C=CZ/CN=Local-Dev-Root-CA" &&
+  openssl x509 -outform pem -in "${ROOT_CA_PATH}.pem" -out "${ROOT_CA_PATH}.crt"
 }
 
 # Warns in the log (stderr) when the root CA ends within 30 days or has ended.
@@ -74,8 +74,8 @@ _check_root_ca() {
 SHARED_CERT_DAYS=825
 
 _generate_shared_cert() {
-  openssl req -new -nodes -newkey rsa:2048 -keyout ${LOCALHOST_CERT_PATH}.key -out ${LOCALHOST_CERT_PATH}.csr -subj "/C=CZ/ST=Stateless/L=GingerbreadCity/O=Localhost-Certificates/CN=localhost.local" || return 1
-  openssl x509 -req -sha256 -days ${SHARED_CERT_DAYS} -in ${LOCALHOST_CERT_PATH}.csr -CA ${ROOT_CA_PATH}.pem -CAkey ${ROOT_CA_PATH}.key -CAcreateserial -extfile ${DOMAINS_EXT_FILE} -out ${LOCALHOST_CERT_PATH}.crt || return 1
+  openssl req -new -nodes -newkey rsa:2048 -keyout "${LOCALHOST_CERT_PATH}.key" -out "${LOCALHOST_CERT_PATH}.csr" -subj "/C=CZ/ST=Stateless/L=GingerbreadCity/O=Localhost-Certificates/CN=localhost.local" || return 1
+  openssl x509 -req -sha256 -days "${SHARED_CERT_DAYS}" -in "${LOCALHOST_CERT_PATH}.csr" -CA "${ROOT_CA_PATH}.pem" -CAkey "${ROOT_CA_PATH}.key" -CAcreateserial -extfile "${DOMAINS_EXT_FILE}" -out "${LOCALHOST_CERT_PATH}.crt" || return 1
 
   # Copy and overwrite certificates to nginx certs dir. Each file goes to a
   # temporary file in the same dir first and then replaces the old file (mv
@@ -118,10 +118,10 @@ _check_root_ca
 
 echo "Regenerating shared certificate"
 status=0
-_create_domains_ext && _generate_shared_cert || {
+if ! _create_domains_ext || ! _generate_shared_cert; then
   echo "auto-cert.sh: cannot create the shared certificate, the old one is kept" >&2
   status=1
-}
+fi
 
 rm -f "$DOMAINS_EXT_FILE"
 exit "$status"

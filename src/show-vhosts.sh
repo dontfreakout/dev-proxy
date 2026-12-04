@@ -69,7 +69,7 @@ function print() {
 	echo "$domains" | \
 	awk -F'.' '{ print $(NF-1) "." $NF "\t" $0 }' | \
 	sort -k1,1 | \
-	awk -v PROTOCOL=$PROTOCOL -v PORT=$PORT -F'\t' 'BEGIN {
+	awk -v PROTOCOL="$PROTOCOL" -v PORT="$PORT" -F'\t' 'BEGIN {
 		GREEN="\033[1;32m"
 		NC="\033[0m"
 	}

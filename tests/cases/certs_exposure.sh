@@ -22,6 +22,7 @@ dp_setup
 mkdir -p "$DP_CERTS"
 "$DP_ENGINE" network create "$DP_NETWORK" >/dev/null
 dp_start_image "$DP_IMAGE" -e ROOTCA=MyCa
+# shellcheck disable=SC2034 # read by the harness
 DP_ROOTCA=MyCa
 _dp_wait_status 200 60 https localhost || fail "https://localhost did not answer within 60 s"
 [ -f "$DP_CERTS/MyCa.crt" ] || fail "auto-cert did not create MyCa.crt"

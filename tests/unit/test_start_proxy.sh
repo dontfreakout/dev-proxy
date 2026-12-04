@@ -149,6 +149,7 @@ test_command_after_options() {
 	_load
 	_parse_args -s 8443 stop
 	assert_eq 8443 "$SECURE_PORT" "secure port"
+	# shellcheck disable=SC2153 # set by main
 	assert_eq stop "$COMMAND" "command"
 }
 
@@ -909,6 +910,7 @@ test_image_check_skipped_for_dev_image() {
 	RUNNER=docker CONTAINER_NAME=dp-unit-proxy
 	export STUB_CONTAINER=running STUB_LABEL=1.2.12
 	export STUB_TAGS='{"count":2,"results":[{"name":"latest"},{"name":"9.0.0"}]}'
+	# shellcheck disable=SC2034 # read by the script under test
 	DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:dev
 	_run _check_image_version
 	assert_eq 0 "$status" "exit code"
