@@ -13,8 +13,8 @@ DP_IMAGE=${DP_IMAGE:-dev-proxy:test}
 DP_REF_IMAGE=docker.io/dontfreakout/dev-proxy:1.2.12
 # Name of the root certificate files in the certs folder (the ROOTCA setting).
 DP_ROOTCA=${DP_ROOTCA:-RootCa}
-DP_LAUNCHER=${DP_LAUNCHER:-1.2.9}
-DP_SCRIPTS=${DP_SCRIPTS:-1.0.11 1.0.14 1.1.0 1.2.9}
+DP_LAUNCHER=${DP_LAUNCHER:-new}
+DP_SCRIPTS=${DP_SCRIPTS:-1.0.11 1.0.14 1.1.0 1.2.9 new}
 DP_HTTP_PORT=${DP_HTTP_PORT:-}
 DP_HTTPS_PORT=${DP_HTTPS_PORT:-}
 
