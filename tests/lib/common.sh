@@ -268,6 +268,12 @@ _dp_old_script_first_start() { # <version>
 
 dp_proxy_up() {
 	dp_run_script "$DP_LAUNCHER" || fail "start-proxy.sh $DP_LAUNCHER failed"
+	dp_wait_proxy
+}
+
+# Waits until the proxy answers on https://localhost and docker-gen receives
+# engine events (then a new app gets routed).
+dp_wait_proxy() {
 	_dp_wait_status 200 60 https localhost ||
 		fail "https://localhost did not answer within 60 s; last try: $(dp_status https localhost 2>&1)"
 	_dp_wait_for_events || fail "docker-gen in $DP_CONTAINER receives no engine events"
@@ -355,6 +361,11 @@ dp_shim_calls() { # [pattern]
 	else
 		cat "$DP_TMP/shim-calls.log"
 	fi
+}
+
+# Empties the shim call log, so that dp_shim_calls shows the next runs only.
+dp_shim_calls_clear() {
+	[ -z "${DP_TMP-}" ] || : >"$DP_TMP/shim-calls.log"
 }
 
 ############################### Apps ##########################################

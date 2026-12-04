@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # Root CA: a root of the old image is reused, a new root lives 10 years, an
-# expiring root gets a warning in the container log (and is never replaced),
-# and a failed certificate step keeps the old shared certificate.
+# expiring root gets a warning in the container log and from start-proxy.sh
+# (and is never replaced), and a failed certificate step keeps the old shared
+# certificate.
 
 _fingerprint() {
 	openssl x509 -in "$DP_CERTS/RootCa.crt" -noout -fingerprint -sha256
@@ -46,6 +47,7 @@ old_fp=$(_fingerprint)
 dp_proxy_up
 assert_contains "$(dp_exec /app/check-root-ca.sh)" "status=expiring owner=dev-proxy" "own expiring root is reported"
 assert_contains "$("$DP_ENGINE" logs "$DP_CONTAINER" 2>&1)" "WARNING: the dev-proxy root CA" "log warns about the own root"
+assert_contains "$(dp_run_script new)" "WARNING: the dev-proxy root CA" "start-proxy.sh warns about the own root"
 assert_eq "$old_fp" "$(_fingerprint)" "own expiring root is not replaced"
 
 # 4. An expiring external root: a warning without steps
@@ -61,6 +63,9 @@ logs=$("$DP_ENGINE" logs "$DP_CONTAINER" 2>&1)
 assert_contains "$logs" "WARNING: the root CA" "log warns about the external root"
 assert_contains "$logs" "managed outside dev-proxy" "log says the root is managed outside"
 assert_not_contains "$logs" "WARNING: the dev-proxy root CA" "no renewal steps for the external root"
+out=$(dp_run_script new)
+assert_contains "$out" "managed outside dev-proxy" "start-proxy.sh says the root is managed outside"
+assert_not_contains "$out" "WARNING: the dev-proxy root CA" "start-proxy.sh gives no renewal steps for the external root"
 assert_eq "$old_fp" "$(_fingerprint)" "external root is not replaced"
 
 # 5. A renamed root (ROOTCA), and a missing root

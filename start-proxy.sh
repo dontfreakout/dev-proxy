@@ -8,6 +8,8 @@ CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/dev-proxy
 USER_ID=$(id -u)
 SCRIPT_URL=https://raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh
 CONTAINER_TAGS_URL=https://registry.hub.docker.com/v2/repositories/dontfreakout/dev-proxy/tags/
+# The file that "update" replaces.
+SCRIPT_PATH=$0
 
 # Text styles only for a terminal: in a pipe or a file the output is plain text.
 if [ -t 1 ]; then
@@ -74,64 +76,128 @@ _usage() {
 }
 ############################### Checks ########################################
 
+# Prints the value of the first VERSION= line of a script (the file, else
+# stdin), read the way old copies of this script read it.
+_script_version() { # [file]
+	grep -m 1 'VERSION=' "$@" | cut -d = -f 2 | tr -d '"'
+}
+
+# True for a plain X.Y.Z version (digits only), not for "latest", "dev" or a
+# pre-release such as 1.3.0-dev.1.
+_is_plain_version() { # <version>
+	case "$1" in
+	"" | *[!0-9.]* | .* | *. | *..* | *.*.*.*) return 1 ;;
+	*.*.*) return 0 ;;
+	esac
+	return 1
+}
+
+# Prints the highest plain X.Y.Z tag of a Docker Hub tag list (JSON on
+# stdin), or nothing. Stable users never get a pre-release.
+_newest_stable_tag() {
+	grep -o '"name": *"[^"]*"' | sed -e 's/^"name": *"//' -e 's/"$//' | {
+		newest=
+		while read -r tag; do
+			_is_plain_version "$tag" || continue
+			if [ -z "$newest" ] || [ "$(_version_compare "$tag")" -gt "$(_version_compare "$newest")" ]; then
+				newest=$tag
+			fi
+		done
+		[ -z "$newest" ] || echo "$newest"
+	}
+}
+
+# Prints a note when master has a newer script. Silent when the request fails.
 _check_script_version() {
-	# Check if script is up to date
-	SCRIPT_VERSION=$(curl -s $SCRIPT_URL | grep -m 1 "VERSION=" | cut -d "=" -f 2 | tr -d '"')
-
-	if [ $(_version_compare $VERSION) -ge $(_version_compare $SCRIPT_VERSION) ]; then
-		#echo "Script is up to date."
-		return
+	local remote
+	remote=$(curl -fs --max-time 3 "$SCRIPT_URL" 2>/dev/null | _script_version)
+	_is_plain_version "$remote" || return 0
+	if [ "$(_version_compare "$VERSION")" -lt "$(_version_compare "$remote")" ]; then
+		echo "Script is out of date. Run '${bold}$0 update${normal}' to update."
 	fi
-
-	echo "Script is out of date. Run '${bold}$0 update${normal}' to update."
 }
 
-_update_script() {
-	curl -s $SCRIPT_URL > /tmp/start-proxy.sh
-	mv /tmp/start-proxy.sh "$0"
-	chmod +x "$0"
-	echo "Script updated to version $SCRIPT_VERSION"
-}
-
-# Check if docker image is up to date, ignore latest tag
+# Prints a note when Docker Hub has a newer stable image than the container.
+# Never pulls ("update" does). Silent without a container, when the request
+# fails, and for a DEV_PROXY_IMAGE (testers).
 _check_image_version() {
-		REMOTE_VERSION=$(curl -s $CONTAINER_TAGS_URL | perl -nle'print $& while m{"name":\s*"\K[^"]+}g' | grep -v "latest" | sort -V | tail -n 1)
-		# No container (first start) is no error: "set -e" must not end the script here.
-		LOCAL_VERSION=$( $RUNNER inspect --format="{{.Config.Labels.version}}" "$CONTAINER_NAME" 2>/dev/null ) || LOCAL_VERSION=
-
-    # If no local version, pull image
-    if [ -z "$LOCAL_VERSION" ]; then
-        echo "No local version found. Pulling latest image."
-        $RUNNER pull "$(_image_name)"
-        return
-    fi
-
-    if [ $(_version_compare $LOCAL_VERSION) -ge $(_version_compare $REMOTE_VERSION) ]; then
-    		echo "Docker image is up to date."
-    		return
-		fi
-
-    # If local version is less than remote version and remote short version is same as script version, pull image
-    if [ $? = 1 ] && [ "${REMOTE_VERSION%.*}" = "${VERSION%.*}" ]; then
-        echo "Pulling latest image"
-        $RUNNER pull "$(_image_name)"
-    fi
-}
-
-_check_internet_connection() {
-		if ping -q -c 1 -W 1 google.com >/dev/null; then
-			return 0
-		fi
-
-		echo "No internet connection"
-		return 1
-}
-
-_check_for_updates() {
-	if _check_internet_connection; then
-		_check_script_version
-		_check_image_version
+	local local_version remote_version
+	[ -z "${DEV_PROXY_IMAGE-}" ] || return 0
+	local_version=$($RUNNER inspect --format="{{.Config.Labels.version}}" "$CONTAINER_NAME" 2>/dev/null) || return 0
+	remote_version=$(curl -fs --max-time 2 "$CONTAINER_TAGS_URL" 2>/dev/null | _newest_stable_tag)
+	[ -n "$remote_version" ] || return 0
+	if [ "$(_version_compare "$local_version")" -lt "$(_version_compare "$remote_version")" ]; then
+		echo "A newer dev-proxy image ($remote_version) is available. Run '${bold}$0 update${normal}'."
 	fi
+}
+
+# Prints notes about a newer script or image. Never pulls, needs no ping, and
+# takes at most about 5 seconds (time limits 3 s + 2 s).
+_check_for_updates() {
+	_check_script_version
+	_check_image_version
+}
+
+# Downloads <url> to <file>. Fails (with a message) unless bash can parse the
+# file and its first VERSION= line holds a plain X.Y.Z version.
+_fetch_valid_script() { # <url> <file>
+	curl -fsS --max-time 10 -o "$2" "$1" || return 1
+	if ! "$BASH" -n "$2" 2>/dev/null; then
+		echo "The downloaded script is not a valid bash script." >&2
+		return 1
+	fi
+	if ! _is_plain_version "$(_script_version "$2")"; then
+		echo "The downloaded script has no plain VERSION=X.Y.Z line." >&2
+		return 1
+	fi
+}
+
+# Replaces <dest> with a valid script from <url>. The new file is written
+# next to <dest> and renamed over it, so a bash that runs <dest> keeps
+# reading the old file. On failure <dest> stays as it was.
+_download_script() { # <url> <dest>
+	local tmp
+	tmp=$(mktemp "$(dirname "$2")/.start-proxy.XXXXXX") || return 1
+	if _fetch_valid_script "$1" "$tmp" && chmod +rx "$tmp" && mv -f "$tmp" "$2"; then
+		return 0
+	fi
+	rm -f "$tmp"
+	return 1
+}
+
+# A failed download keeps the old script; "update" then goes on.
+_update_script() {
+	if [ ! -f "$SCRIPT_PATH" ]; then
+		echo "Could not update the script: $SCRIPT_PATH is not a file." >&2
+		return 0
+	fi
+	if _download_script "$SCRIPT_URL" "$SCRIPT_PATH"; then
+		echo "Script updated to version $(_script_version "$SCRIPT_PATH")"
+	else
+		echo "Could not update the script: kept version $VERSION." >&2
+	fi
+}
+
+# Prints a warning when the root CA expires within 30 days or has expired.
+# The check runs in the container (the host user may not own the files);
+# images 1.2.x have no check script, and then this prints nothing.
+_warn_root_ca() {
+	local line state
+	line=$($RUNNER exec "$CONTAINER_NAME" /app/check-root-ca.sh 2>/dev/null) || return 0
+	case "$line" in
+	*"status=expired "*) state="has expired on ${line##*not_after=}" ;;
+	*"status=expiring "*) state="expires on ${line##*not_after=}" ;;
+	*) return 0 ;;
+	esac
+	case "$line" in
+	*"owner=dev-proxy "*)
+		echo "WARNING: the dev-proxy root CA $CONFIG_DIR/certs/RootCa.crt $state." >&2
+		echo "To renew it: stop the proxy ($0 stop), delete RootCa.* in $CONFIG_DIR/certs, start the proxy ($0), and import the new RootCa.crt into your browsers and systems." >&2
+		;;
+	*)
+		echo "WARNING: the root CA $CONFIG_DIR/certs/RootCa.crt $state. It is managed outside dev-proxy: renew it there." >&2
+		;;
+	esac
 }
 
 _version_compare() {
@@ -237,10 +303,10 @@ _init() {
 	mkdir -p "$CONFIG_DIR/certs"
 }
 
+# The new container gets a freshly pulled image (see _start).
 _update() {
 	_uninstall
 	_update_script
-	$RUNNER pull "$(_image_name)"
 	_start
 }
 
@@ -281,11 +347,13 @@ _stop() {
 	fi
 }
 
+# Pulls the image only for a new container: on a first start and on "update".
 _start() {
 	_ensure_network
 
 	if ! _container_exists; then
 		echo "Container $CONTAINER_NAME not found. Creating..."
+		_pull_image
 		_full_start
 	elif ! _is_container_running; then
 		echo "Container $CONTAINER_NAME not running. Starting..."
@@ -293,6 +361,12 @@ _start() {
 	else
 		echo "Container $CONTAINER_NAME already running"
 	fi
+}
+
+# A failed pull (offline) is no error: "run" then uses the local image.
+_pull_image() {
+	echo "Pulling image $(_image_name)"
+	$RUNNER pull "$(_image_name)" || echo "Could not pull $(_image_name): using the local image." >&2
 }
 
 _full_start() {
@@ -372,24 +446,28 @@ _parse_args() {
 
 ############################### Main #########################################
 
-# Checks for updates on every second run, on average.
-_maybe_check_for_updates() {
-	if [ $((RANDOM % 2)) -eq 0 ]; then
-		_check_for_updates
-	fi
-}
-
+# The update check runs after "list" and after every start, not for the
+# commands that stop or replace the proxy.
 main() {
 	_parse_args "$@"
 	_init
-	_maybe_check_for_updates
 
 	case "$COMMAND" in
-	list) _show_vhosts ;;
-	update) _update ;;
+	list)
+		_show_vhosts
+		_check_for_updates
+		;;
+	update)
+		_update
+		_warn_root_ca
+		;;
 	uninstall) _uninstall ;;
 	stop) _stop ;;
-	*) _start ;;
+	*)
+		_start
+		_warn_root_ca
+		_check_for_updates
+		;;
 	esac
 }
 
