@@ -11,6 +11,8 @@ DP_ENGINE=${DP_ENGINE:-docker}
 DP_IMAGE=${DP_IMAGE:-dev-proxy:test}
 # shellcheck disable=SC2034 # used by cases
 DP_REF_IMAGE=docker.io/dontfreakout/dev-proxy:1.2.12
+# Name of the root certificate files in the certs folder (the ROOTCA setting).
+DP_ROOTCA=${DP_ROOTCA:-RootCa}
 DP_LAUNCHER=${DP_LAUNCHER:-1.2.9}
 DP_SCRIPTS=${DP_SCRIPTS:-1.0.11 1.0.14 1.1.0 1.2.9}
 DP_HTTP_PORT=${DP_HTTP_PORT:-}
@@ -271,6 +273,31 @@ dp_proxy_up() {
 	_dp_wait_for_events || fail "docker-gen in $DP_CONTAINER receives no engine events"
 }
 
+# Socket of the engine, as start-proxy.sh chooses it.
+_dp_socket() {
+	if [ "$DP_ENGINE" = podman ]; then
+		if [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then
+			echo "/run/user/$(id -u)/podman/podman.sock"
+		else
+			echo /run/podman/podman.sock
+		fi
+	else
+		echo /var/run/docker.sock
+	fi
+}
+
+# Starts an image with the run command of the contract (see _full_start in
+# start-proxy.sh), through the real engine and not a script. The network
+# DP_NETWORK must exist. Extra arguments go before the image.
+dp_start_image() { # <image> [engine run args...]
+	local image=$1 http https
+	shift
+	http=$(_dp_port http)
+	https=$(_dp_port https)
+	"$DP_ENGINE" run -d --name "$DP_CONTAINER" --net "$DP_NETWORK" --security-opt label=disable 		-p "$http:$http" -p "$https:$https" -e HTTP_PORT="$http" -e HTTPS_PORT="$https" 		-e AUTOCERT=shared -v "$(_dp_socket):/tmp/docker.sock:ro" -v "$DP_CERTS:/etc/nginx/certs:z" \
+		"$@" "$image" >/dev/null || fail "cannot start the proxy $image"
+}
+
 # docker-gen logs "Watching docker events" before its event stream is connected.
 # An app that starts in that gap is never routed. So start probe containers
 # (without VIRTUAL_HOST, so the config does not change) until docker-gen logs
@@ -381,7 +408,7 @@ dp_curl() { # <scheme> <host> [path] [curl args...]
 	fi
 	local args=(-sS --max-time 10 --resolve "$host:$(_dp_port "$scheme"):127.0.0.1")
 	if [ "$scheme" = https ]; then
-		args+=(--cacert "$DP_CERTS/RootCa.crt")
+		args+=(--cacert "$DP_CERTS/$DP_ROOTCA.crt")
 	fi
 	command curl "${args[@]}" "$@" "$(dp_url "$scheme" "$host" "$path")"
 }

@@ -81,7 +81,7 @@ server {
         return 301 {{ $vhostPage }};
     }
     {{- else }}
-    {{- template "dev_proxy_vhost_page" }}
+    {{- template "dev_proxy_vhost_page" $rootCaName }}
     {{- end }}
 }
 
@@ -102,15 +102,22 @@ server {
     ssl_session_tickets off;
     ssl_certificate /etc/nginx/certs/{{ $certName }}.crt;
     ssl_certificate_key /etc/nginx/certs/{{ $certName }}.key;
-    {{- template "dev_proxy_vhost_page" }}
+    {{- template "dev_proxy_vhost_page" $rootCaName }}
 }
     {{- end }}
 {{- end }}
 
-{{- /* The vhost page: /app/html, never cached */}}
+{{- /* The vhost page: /app/html, never cached; $rootCaName is its argument */}}
 {{- define "dev_proxy_vhost_page" }}
+    {{- /* "." is the root name: the page serves only the root certificate under /certs/ */}}
 
     root /app/html;
+    location = /certs/{{ . }}.crt {
+        alias /etc/nginx/certs/{{ . }}.crt;
+    }
+    location ^~ /certs/ {
+        return 404;
+    }
     location / {
         try_files $uri /initial_loading_page.html =404;
         add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0";

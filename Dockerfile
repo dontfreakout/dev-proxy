@@ -14,8 +14,7 @@ COPY ./src/proxy.conf /etc/nginx/proxy.conf
 # Vhost page
 COPY ./src/html /app/html
 
-RUN mkdir -p /etc/nginx/certs && \
-    ln -s /etc/nginx/certs /app/html/certs
+RUN mkdir -p /etc/nginx/certs
 
 COPY ./src/dev-proxy.tmpl \
      ./src/auto-cert.sh \

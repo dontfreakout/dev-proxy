@@ -37,30 +37,6 @@ DP_IMAGE=$REF
 DP_NO_TAGS=1 # the images are started by name: no tag of the user's images changes
 dp_setup
 
-# Socket of the engine, as start-proxy.sh chooses it.
-_socket() {
-	if [ "$DP_ENGINE" = podman ]; then
-		if [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then
-			echo "/run/user/$(id -u)/podman/podman.sock"
-		else
-			echo /run/podman/podman.sock
-		fi
-	else
-		echo /var/run/docker.sock
-	fi
-}
-
-# The run command of the contract (see _full_start in start-proxy.sh).
-_start_proxy() { # <image>
-	local http https
-	http=$(_dp_port http)
-	https=$(_dp_port https)
-	"$DP_ENGINE" run -d --name "$DP_CONTAINER" --net "$DP_NETWORK" --security-opt label=disable \
-		-p "$http:$http" -p "$https:$https" -e HTTP_PORT="$http" -e HTTPS_PORT="$https" \
-		-e AUTOCERT=shared -v "$(_socket):/tmp/docker.sock:ro" -v "$DP_CERTS:/etc/nginx/certs:z" \
-		"$1" >/dev/null || fail "cannot start the proxy $1"
-}
-
 # Sends one request and appends its record to the output file.
 _record() { # <out> <scheme> <host> <path> [header ...]
 	local out=$1 scheme=$2 host=$3 path=$4 header
@@ -98,7 +74,7 @@ _run_image() { # <label> <image>
 	DP_CERTS=$XDG_CONFIG_HOME/dev-proxy/certs-$label
 	mkdir -p "$DP_CERTS"
 	"$DP_ENGINE" network create "$DP_NETWORK" >/dev/null
-	_start_proxy "$image"
+	dp_start_image "$image"
 	_dp_wait_status 200 60 https localhost || fail "$image: https://localhost did not answer within 60 s"
 	_dp_wait_for_events || fail "$image: docker-gen receives no engine events"
 	dp_start_app app app.localhost -e VIRTUAL_PORT=80
