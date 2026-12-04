@@ -14,6 +14,7 @@ cat <<EOF > $DOMAINS_EXT_FILE
 authorityKeyIdentifier=keyid,issuer
 basicConstraints=CA:FALSE
 keyUsage = digitalSignature, nonRepudiation, keyEncipherment, dataEncipherment
+extendedKeyUsage = serverAuth
 subjectAltName = @alt_names
 [alt_names]
 EOF
@@ -25,11 +26,18 @@ LOCAL_DOMAINS=$(nginx -T 2>/dev/null | sed -nr "s/\sserver_name\s([^_ ]+);/\1/p"
 LOCAL_DOMAINS="$LOCAL_DOMAINS localhost 127.0.0.1"
 
 # Iterate over LOCAL_DOMAINS and add lines to domains.ext
-LOOP_COUNTER=1
-for domain in localhost $LOCAL_DOMAINS; do
+# IPv4 addresses must be IP SAN entries, otherwise clients do not match them
+DNS_COUNTER=1
+IP_COUNTER=1
+for domain in $LOCAL_DOMAINS; do
     echo "Adding domain: $domain"
-    echo "DNS.$LOOP_COUNTER = $domain" >> domains.ext
-    LOOP_COUNTER=$((LOOP_COUNTER+1))
+    if echo "$domain" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+        echo "IP.$IP_COUNTER = $domain" >> $DOMAINS_EXT_FILE
+        IP_COUNTER=$((IP_COUNTER+1))
+    else
+        echo "DNS.$DNS_COUNTER = $domain" >> $DOMAINS_EXT_FILE
+        DNS_COUNTER=$((DNS_COUNTER+1))
+    fi
 done
 }
 
@@ -38,9 +46,13 @@ _generate_root_cert() {
   openssl x509 -outform pem -in ${ROOT_CA_PATH}.pem -out ${ROOT_CA_PATH}.crt
 }
 
+# Apple platforms (Safari, iOS) reject TLS server certificates valid for more
+# than 825 days, see https://support.apple.com/en-us/103769
+SHARED_CERT_DAYS=825
+
 _generate_shared_cert() {
   openssl req -new -nodes -newkey rsa:2048 -keyout ${LOCALHOST_CERT_PATH}.key -out ${LOCALHOST_CERT_PATH}.csr -subj "/C=CZ/ST=Stateless/L=GingerbreadCity/O=Localhost-Certificates/CN=localhost.local"
-  openssl x509 -req -sha256 -days 1024 -in ${LOCALHOST_CERT_PATH}.csr -CA ${ROOT_CA_PATH}.pem -CAkey ${ROOT_CA_PATH}.key -CAcreateserial -extfile ${DOMAINS_EXT_FILE} -out ${LOCALHOST_CERT_PATH}.crt
+  openssl x509 -req -sha256 -days ${SHARED_CERT_DAYS} -in ${LOCALHOST_CERT_PATH}.csr -CA ${ROOT_CA_PATH}.pem -CAkey ${ROOT_CA_PATH}.key -CAcreateserial -extfile ${DOMAINS_EXT_FILE} -out ${LOCALHOST_CERT_PATH}.crt
 
   # Copy and overwrite certificates to nginx certs dir
   cp ${LOCALHOST_CERT_PATH}.crt ${SERVER_CERT_DIR}/
