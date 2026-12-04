@@ -115,8 +115,22 @@ _run_image() { # <label> <image>
 		-e 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/<ip>/g' \
 		-e 's/([0-9a-fA-F]{0,4}:){2,}[0-9a-fA-F]{0,4}/<ip>/g' "$out" >"$out.norm"
 	# Accepted differences: remove lines that match a regex (not blank, not comment).
-	grep -v -E '^[[:space:]]*(#|$)' "$DIFF_DIR/accepted.txt" >"$DP_TMP/accepted.re" || true
-	grep -v -E -f "$DP_TMP/accepted.re" "$out.norm" >"$DP_TMP/$label.result" || true
+	[ -f "$DIFF_DIR/accepted.txt" ] || fail "missing $DIFF_DIR/accepted.txt (an empty file means: no accepted difference)"
+	# grep exits 1 when it selects no line (fine here), and 2 on an error (a bad regex).
+	grep -v -E '^[[:space:]]*(#|$)' "$DIFF_DIR/accepted.txt" >"$DP_TMP/accepted.re" || [ $? -eq 1 ] ||
+		fail "cannot read $DIFF_DIR/accepted.txt"
+	grep -v -E -f "$DP_TMP/accepted.re" "$out.norm" >"$DP_TMP/$label.result" || [ $? -eq 1 ] ||
+		fail "invalid regular expression in $DIFF_DIR/accepted.txt"
+
+	# Sanity: the output of the reference has real data: one record for each
+	# request, and the answer of whoami.
+	if [ "$label" = ref ]; then
+		local expected records
+		expected=$(grep -c -v -E '^[[:space:]]*(#|$)' "$DIFF_DIR/requests.txt" || true)
+		records=$(grep -c '^==' "$out.norm" || true)
+		[ "$records" -eq "$expected" ] || fail "$image: $records request records, expected $expected"
+		grep -q 'Host: app.localhost' "$out.norm" || fail "$image: no whoami answer (Host: app.localhost) in the output"
+	fi
 
 	# Stop everything before the next image.
 	_dp_remove_test_objects
