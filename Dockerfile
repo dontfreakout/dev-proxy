@@ -10,6 +10,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 
 COPY ./src/dev_proxy.conf /etc/nginx/conf.d/dev_proxy.conf
 COPY ./src/proxy.conf /etc/nginx/proxy.conf
+COPY ./src/toplevel.conf /etc/nginx/toplevel.conf.d/dev-proxy.conf
 
 # Vhost page
 COPY ./src/html /app/html
@@ -18,6 +19,7 @@ RUN mkdir -p /etc/nginx/certs
 
 COPY ./src/dev-proxy.tmpl \
      ./src/auto-cert.sh \
+     ./src/check-root-ca.sh \
      ./src/notify-listener.sh \
      ./src/show-vhosts.sh \
      ./src/dev-proxy-entrypoint.sh \
