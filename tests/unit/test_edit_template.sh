@@ -4,13 +4,16 @@
 
 EDIT_TEMPLATE=$DP_REPO/src/build/edit-template.sh
 
-# Writes a template with the four target lines of the nginx-proxy 1.11.8
+# Writes a template with the target lines of the nginx-proxy 1.11.8
 # template, between filler lines.
 _write_template() { # <file>
 	cat >"$1" <<'EOF'
 # nginx-proxy
 {{- block "fallback_server" $globals }}
 server {}
+{{- end }}
+{{- if (exists "/etc/nginx/proxy.conf") }}
+include /etc/nginx/proxy.conf;
 {{- end }}
         {{- $keepalive := groupByLabel $vpath_containers "com.github.nginx-proxy.nginx-proxy.keepalive" | keys | first | default "auto" }}
     {{- $cert := or $userIdentifiedCert $vhostCert $parentVhostCert $defaultCert }}
@@ -56,6 +59,16 @@ test_missing_block_fails() {
 		fail "exit 0 without the fallback_server block"
 	fi
 	assert_contains "$out" "fallback_server block" "message names the block"
+}
+
+test_missing_proxy_conf_hook_fails() {
+	local file=$UNIT_TMP/nginx.tmpl out
+	_write_template "$file"
+	_remove_line "$file" 'include /etc/nginx/proxy.conf;'
+	if out=$("$EDIT_TEMPLATE" "$file" 2>&1); then
+		fail "exit 0 without the proxy.conf include"
+	fi
+	assert_contains "$out" "proxy.conf hook" "message names the hook"
 }
 
 test_double_apply_fails() {

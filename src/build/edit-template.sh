@@ -6,7 +6,7 @@
 # Runs at image build time. Each edit is a fixed-string replacement: its target
 # must occur exactly once before the edit, and its new text exactly once after.
 # The template must also contain the fallback_server block exactly once, because
-# /app/dev-proxy.tmpl overrides it. Any miss exits non-zero with a message that
+# /app/dev-proxy.tmpl overrides it, and the proxy.conf include hook exactly once. Any miss exits non-zero with a message that
 # names the edit, so an upstream change breaks the build instead of the image.
 # shellcheck disable=SC2016 # the edit texts are literal template text
 set -eu
@@ -57,5 +57,8 @@ edits() { # <function>: calls <function> <name> <before> <after> for each edit
 }
 
 expect_once "fallback_server block" '{{- block "fallback_server" $globals }}' "in the template"
+# /etc/nginx/proxy.conf restores the 1.2.2 headers: the upstream hook must stay.
+expect_once "proxy.conf hook" '{{- if (exists "/etc/nginx/proxy.conf") }}' "in the template"
+expect_once "proxy.conf hook" 'include /etc/nginx/proxy.conf;' "in the template"
 edits check
 edits apply
