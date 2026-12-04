@@ -736,6 +736,39 @@ test_download_accepts_valid() {
 	assert_eq dest "$(_files_in "$T")" "no temporary file left"
 }
 
+# The temporary file is next to <dest> (same file system, so mv is a rename).
+test_download_temp_file_is_next_to_dest() {
+	local out status T=$UNIT_TMP/t tmp
+	_load
+	_stub_curl
+	mkdir "$T"
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0\necho ok'
+	_run _download_script u "$T/dest"
+	assert_eq 0 "$status" "exit code; output: $out"
+	tmp=$(awk '{ print $5 }' "$CURL_LOG")
+	case "$tmp" in
+	"$T"/.start-proxy.*) echo "ok: temporary file $tmp" ;;
+	*) fail "temporary file is not next to dest: $tmp" ;;
+	esac
+}
+
+# A directory that the user cannot write to: one clear line, no raw mktemp error.
+test_download_unwritable_dir_prints_one_line() {
+	local out status T=$UNIT_TMP/ro
+	_load
+	_stub_curl
+	mkdir "$T"
+	echo old >"$T/dest"
+	chmod 555 "$T"
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0\necho ok'
+	_run _download_script u "$T/dest"
+	chmod 755 "$T"
+	assert_eq 1 "$status" "exit code; output: $out"
+	assert_eq "Cannot write to the directory $T." "$out" "message"
+	assert_eq old "$(cat "$T/dest")" "old file kept"
+	assert_eq "" "$(cat "$CURL_LOG")" "no download"
+}
+
 test_download_curl_failure() {
 	local out status
 	_load
@@ -770,6 +803,26 @@ test_script_check_reports_newer_master() {
 	assert_eq 0 "$status" "exit code"
 	assert_eq "Script is out of date. Run '$0 update' to update." "$out" "message"
 	assert_line "$(cat "$CURL_LOG")" "-fs --max-time 3 $SCRIPT_URL" "curl arguments (3 s limit)"
+}
+
+# A pre-release script is older than the stable script with the same number.
+test_script_check_dev_version_is_older_than_same_stable() {
+	local out status
+	_load
+	_stub_curl
+	VERSION=1.3.0-dev.1
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.3.0'
+	_run _check_script_version
+	assert_eq 0 "$status" "exit code"
+	assert_eq "Script is out of date. Run '$0 update' to update." "$out" "message"
+}
+
+test_tags_url_asks_for_100_tags() {
+	_load
+	case "$CONTAINER_TAGS_URL" in
+	*\?page_size=100) ;;
+	*) fail "CONTAINER_TAGS_URL has no page_size=100: $CONTAINER_TAGS_URL" ;;
+	esac
 }
 
 # A pre-release (tester) script is not older than the stable script on master.

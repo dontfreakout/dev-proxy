@@ -5,9 +5,15 @@
 # the proxy. The next run of the same file is the new script: it reads the
 # Docker Hub tags and never pulls or pings.
 
+# The old 1.2.9 script writes the fixed path /tmp/start-proxy.sh during
+# "update". Never overwrite a file of the user there.
+[ ! -e /tmp/start-proxy.sh ] || fail "/tmp/start-proxy.sh exists: move it away first (the old 1.2.9 script overwrites it)"
+
 dp_setup
 dp_run_script 1.2.9 # first start (the harness runs it offline, see dp_run_script)
 DP_MASTER_SCRIPT="$DP_REPO/start-proxy.sh" dp_run_script 1.2.9 update
+# The old script moves its download away; remove it only if it is still there (this case created it).
+rm -f /tmp/start-proxy.sh
 assert_eq "$(grep -m1 VERSION= "$DP_REPO/start-proxy.sh")" "$(grep -m1 VERSION= "$DP_TMP/start-proxy-1.2.9.sh")" "script replaced itself"
 cmp -s "$DP_REPO/start-proxy.sh" "$DP_TMP/start-proxy-1.2.9.sh" || fail "the replaced file differs from the master script"
 echo "ok: the replaced file is the master script"

@@ -7,7 +7,7 @@ CONTAINER_NAME=dev-proxy
 CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/dev-proxy
 USER_ID=$(id -u)
 SCRIPT_URL=https://raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh
-CONTAINER_TAGS_URL=https://registry.hub.docker.com/v2/repositories/dontfreakout/dev-proxy/tags/
+CONTAINER_TAGS_URL="https://registry.hub.docker.com/v2/repositories/dontfreakout/dev-proxy/tags/?page_size=100"
 # The file that "update" replaces.
 SCRIPT_PATH=$0
 
@@ -109,12 +109,16 @@ _newest_stable_tag() {
 
 # Prints a note when master has a newer script. Silent when the request fails.
 _check_script_version() {
-	local remote
+	local remote base=${VERSION%%-*} older=
+	# X.Y.Z-dev.N is older than the stable X.Y.Z, but newer than X.Y.(Z-1).
 	remote=$(curl -fs --max-time 3 "$SCRIPT_URL" 2>/dev/null | _script_version)
 	_is_plain_version "$remote" || return 0
-	if [ "$(_version_compare "$VERSION")" -lt "$(_version_compare "$remote")" ]; then
-		echo "Script is out of date. Run '${bold}$0 update${normal}' to update."
+	if [ "$(_version_compare "$base")" -lt "$(_version_compare "$remote")" ]; then
+		older=1
+	elif [ "$base" != "$VERSION" ] && [ "$(_version_compare "$base")" -eq "$(_version_compare "$remote")" ]; then
+		older=1
 	fi
+	[ -z "$older" ] || echo "Script is out of date. Run '${bold}$0 update${normal}' to update."
 }
 
 # Prints a note when Docker Hub has a newer stable image than the container.
@@ -156,8 +160,12 @@ _fetch_valid_script() { # <url> <file>
 # next to <dest> and renamed over it, so a bash that runs <dest> keeps
 # reading the old file. On failure <dest> stays as it was.
 _download_script() { # <url> <dest>
-	local tmp
-	tmp=$(mktemp "$(dirname "$2")/.start-proxy.XXXXXX") || return 1
+	local tmp dir
+	dir=$(dirname "$2")
+	if ! tmp=$(mktemp "$dir/.start-proxy.XXXXXX" 2>/dev/null); then
+		echo "Cannot write to the directory $dir." >&2
+		return 1
+	fi
 	if _fetch_valid_script "$1" "$tmp" && chmod +rx "$tmp" && mv -f "$tmp" "$2"; then
 		return 0
 	fi
