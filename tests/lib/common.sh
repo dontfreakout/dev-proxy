@@ -16,7 +16,12 @@ DP_SCRIPTS=${DP_SCRIPTS:-1.0.11 1.0.14 1.1.0 1.2.9}
 DP_HTTP_PORT=${DP_HTTP_PORT:-}
 DP_HTTPS_PORT=${DP_HTTPS_PORT:-}
 
+# dp_setup saves the original image IDs of the two names below in this file
+# before it tags them, and the next dp_setup restores them if a run died.
+DP_TAG_STATE=${DP_TAG_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/dev-proxy-tests/tags}
+
 # Image names that the scripts start; dp_setup points them to DP_IMAGE.
+# (DP_NO_TAGS=1 leaves the names alone: for tools that start images directly.)
 DP_LATEST_REF=docker.io/dontfreakout/dev-proxy:latest
 DP_DEV_REF=ghcr.io/dontfreakout/dev-proxy:dev
 DP_APP_IMAGE=docker.io/traefik/whoami
@@ -55,6 +60,15 @@ assert_contains() { # <haystack> <needle> <msg>
 	esac
 }
 
+# (carriage returns and colour codes of the text are removed first)
+assert_line() { # <text> <line> <msg>: the text has a line that is exactly <line>
+	if printf '%s\n' "$1" | tr -d '\r' | sed $'s/\033\\[[0-9;]*m//g' | grep -qxF -- "$2"; then
+		echo "ok: $3"
+	else
+		fail "$3"$'\n'"  expected a line: $2"$'\n'"  actual: $1"
+	fi
+}
+
 assert_not_contains() { # <haystack> <needle> <msg>
 	case "$1" in
 	*"$2"*) fail "$3"$'\n'"  expected not to contain: $2"$'\n'"  actual: $1" ;;
@@ -84,13 +98,20 @@ dp_setup() {
 		ln -s "$DP_USER_CONFIG_HOME/containers" "$XDG_CONFIG_HOME/containers"
 	fi
 
+	_dp_restore_saved_tags # left over from a run that died
 	_dp_remove_test_objects # left over from an interrupted run
 	DP_IMAGE_LABEL=$(_dp_image_label) || fail "image $DP_IMAGE not found: build or pull it first"
-	DP_SAVED_LATEST_ID=$(_dp_image_id "$DP_LATEST_REF")
-	DP_SAVED_DEV_ID=$(_dp_image_id "$DP_DEV_REF")
-	DP_TAGGED=1
-	"$DP_ENGINE" tag "$DP_IMAGE" "$DP_LATEST_REF"
-	"$DP_ENGINE" tag "$DP_IMAGE" "$DP_DEV_REF"
+	if [ -z "${DP_NO_TAGS-}" ]; then
+		DP_SAVED_LATEST_ID=$(_dp_image_id "$DP_LATEST_REF") || fail "cannot read the image $DP_LATEST_REF"
+		DP_SAVED_DEV_ID=$(_dp_image_id "$DP_DEV_REF") || fail "cannot read the image $DP_DEV_REF"
+		# Save the IDs outside DP_TMP before the first tag changes.
+		mkdir -p "$(dirname "$DP_TAG_STATE")"
+		printf 'latest=%s\ndev=%s\n' "$DP_SAVED_LATEST_ID" "$DP_SAVED_DEV_ID" >"$DP_TAG_STATE.new"
+		mv "$DP_TAG_STATE.new" "$DP_TAG_STATE"
+		DP_TAGGED=1
+		"$DP_ENGINE" tag "$DP_IMAGE" "$DP_LATEST_REF"
+		"$DP_ENGINE" tag "$DP_IMAGE" "$DP_DEV_REF"
+	fi
 
 	dp_sandbox_init
 }
@@ -99,8 +120,7 @@ dp_teardown() {
 	[ -n "${DP_TMP-}" ] || return 0
 	_dp_remove_test_objects
 	if [ -n "${DP_TAGGED-}" ]; then
-		_dp_restore_tag "$DP_LATEST_REF" "$DP_SAVED_LATEST_ID"
-		_dp_restore_tag "$DP_DEV_REF" "$DP_SAVED_DEV_ID"
+		_dp_restore_saved_tags || true # warns, and keeps the state file
 	fi
 	_dp_remove_tmp
 	export XDG_CONFIG_HOME=$DP_USER_CONFIG_HOME
@@ -108,22 +128,51 @@ dp_teardown() {
 	DP_TAGGED=
 }
 
-_dp_image_id() { # <image>; prints nothing when the image does not exist
-	"$DP_ENGINE" image inspect --format '{{.Id}}' "$1" 2>/dev/null || true
+# Prints the ID of an image, or nothing when the image does not exist.
+# Returns an error when the engine fails: then nobody may change a tag.
+_dp_image_id() { # <image>
+	"$DP_ENGINE" images -q --no-trunc "$1" | head -n 1 | tr -d '\r'
+	[ "${PIPESTATUS[0]}" -eq 0 ]
 }
 
 _dp_image_label() {
 	"$DP_ENGINE" image inspect --format '{{.Config.Labels.version}}' "$DP_IMAGE" 2>/dev/null
 }
 
+# Puts the saved image IDs back on the two names, then deletes the state file.
+_dp_restore_saved_tags() {
+	[ -f "$DP_TAG_STATE" ] || return 0
+	local saved_latest saved_dev status=0
+	saved_latest=$(sed -n 's/^latest=//p' "$DP_TAG_STATE")
+	saved_dev=$(sed -n 's/^dev=//p' "$DP_TAG_STATE")
+	_dp_restore_tag "$DP_LATEST_REF" "$saved_latest" || status=1
+	_dp_restore_tag "$DP_DEV_REF" "$saved_dev" || status=1
+	if [ "$status" -eq 0 ]; then
+		rm -f "$DP_TAG_STATE"
+	else
+		echo "WARNING: kept $DP_TAG_STATE: restore the image tags by hand" >&2
+	fi
+	return "$status"
+}
+
 _dp_restore_tag() { # <ref> <saved image id or empty>
+	local current
+	current=$(_dp_image_id "$1") || {
+		echo "WARNING: cannot read the image $1" >&2
+		return 1
+	}
 	if [ -n "$2" ]; then
-		"$DP_ENGINE" tag "$2" "$1"
+		[ "$current" = "$2" ] || "$DP_ENGINE" tag "$2" "$1"
+	elif [ -z "$current" ]; then
+		return 0
 	elif [ "$DP_ENGINE" = podman ]; then
-		podman untag "$DP_IMAGE" "$1"
+		podman untag "$current" "$1"
 	else
 		docker rmi "$1" >/dev/null # removes only this tag: DP_IMAGE keeps its own
-	fi || echo "WARNING: could not restore the image tag $1" >&2
+	fi || {
+		echo "WARNING: could not restore the image tag $1" >&2
+		return 1
+	}
 }
 
 _dp_remove_test_objects() {
@@ -157,6 +206,7 @@ _dp_remove_tmp() {
 # Prints the output (stdout and stderr) and returns the script's exit code.
 dp_run_script() { # <version|new> [command]
 	local version=$1 source copy status=0
+	[ -n "${DP_TMP-}" ] || fail "call dp_setup first"
 	shift
 	if [ "$version" = new ]; then
 		source=$DP_REPO/start-proxy.sh
@@ -252,6 +302,17 @@ dp_image_is_new() {
 	1.0.* | 1.1.* | 1.2.*) return 1 ;;
 	esac
 	return 0
+}
+
+# Prints the lines of the shim call log (every call of engine, curl and ping
+# by a script in the sandbox) that match a pattern (grep -E); all lines without one.
+dp_shim_calls() { # [pattern]
+	[ -f "${DP_TMP-}/shim-calls.log" ] || return 0
+	if [ $# -gt 0 ]; then
+		grep -E -- "$1" "$DP_TMP/shim-calls.log" || true
+	else
+		cat "$DP_TMP/shim-calls.log"
+	fi
 }
 
 ############################### Apps ##########################################

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 # Test shim for ping: start-proxy.sh uses ping to decide whether it is online.
 # "Online" (the update checks then run against the curl shim), unless DP_OFFLINE is set.
+[ -z "${DP_TMP-}" ] || echo "ping $*" >>"$DP_TMP/shim-calls.log"
 [ -z "${DP_OFFLINE-}" ]

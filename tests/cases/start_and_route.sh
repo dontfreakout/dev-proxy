@@ -15,11 +15,11 @@ assert_eq "$(dp_url https localhost)" "$(dp_location https unknown.localhost / -
 assert_contains "$(dp_curl https localhost /vhosts.json)" '"name":"app.localhost"' "vhosts.json lists the app"
 assert_eq "$(cat "$DP_CERTS/RootCa.crt")" "$(dp_curl https localhost /certs/RootCa.crt)" "root CA download"
 assert_contains "$(dp_exec openssl x509 -in /etc/nginx/certs/shared.crt -noout -ext subjectAltName)" "DNS:app.localhost" "SAN"
-assert_contains "$(dp_exec /app/show-vhosts.sh --list)" "app.localhost" "show-vhosts --list"
-assert_contains "$(dp_exec /app/show-vhosts.sh --json)" "app.localhost" "show-vhosts --json"
+assert_line "$(dp_exec /app/show-vhosts.sh --list)" "app.localhost" "show-vhosts --list"
+assert_contains "$(dp_exec /app/show-vhosts.sh --json)" '"name":"app.localhost"' "show-vhosts --json"
 # Script 1.0.11 never lists: before every command it compares the image label
 # with its own version (1.0.11), and on a difference it recreates the container
 # and exits. So "list" works only for 1.0.14 and later.
 if [ "$DP_LAUNCHER" != 1.0.11 ]; then
-	assert_contains "$(dp_run_script "$DP_LAUNCHER" list)" "app.localhost" "script list command"
+	assert_line "$(dp_run_script "$DP_LAUNCHER" list)" "app.localhost" "script list command"
 fi

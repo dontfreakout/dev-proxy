@@ -30,7 +30,8 @@ dp_sandbox_init() {
 # DP_MASTER_SCRIPT must be set by the caller (see dp_run_script).
 # DP_OFFLINE=1 makes the ping and curl shims fail like a host without internet.
 dp_sandbox_run() {
-	env PATH="$DP_TMP/bin" TERM=xterm SHELL="$DP_TMP/bin/bash" \
+	[ -n "${DP_TMP-}" ] || fail "call dp_setup first"
+	env DP_TMP="$DP_TMP" PATH="$DP_TMP/bin" TERM=xterm SHELL="$DP_TMP/bin/bash" \
 		DP_HOST_PATH="$PATH" DP_REAL_ENGINE="$DP_REAL_ENGINE" \
 		DP_IMAGE_LABEL="$DP_IMAGE_LABEL" DP_MASTER_SCRIPT="$DP_MASTER_SCRIPT" \
 		DP_OFFLINE="${DP_OFFLINE-}" \
@@ -39,16 +40,18 @@ dp_sandbox_run() {
 
 # Like dp_sandbox_run, but with a pseudo-terminal, as in a user's terminal
 # (old scripts run "exec -it", which Docker refuses without a terminal).
+# Its stdin is /dev/null, so the pseudo-terminal never changes the mode of the
+# user's own terminal.
 # Uses script(1) from util-linux; falls back to Python's pty module where
 # script(1) is not installed. Both run the command as "$SHELL -c <command>".
 dp_sandbox_run_tty() {
 	local command tty_tool
 	command=$(printf '%q ' "$@")
 	if tty_tool=$(type -P script); then
-		dp_sandbox_run "$tty_tool" -qec "$command" /dev/null
+		dp_sandbox_run "$tty_tool" -qec "$command" /dev/null </dev/null
 	elif tty_tool=$(type -P python3); then
 		dp_sandbox_run "$tty_tool" -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
-			"$DP_TMP/bin/bash" -c "$command"
+			"$DP_TMP/bin/bash" -c "$command" </dev/null
 	else
 		fail "a run with a terminal needs script (util-linux) or python3"
 	fi
