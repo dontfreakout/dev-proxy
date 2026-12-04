@@ -81,11 +81,8 @@ jobs:
           echo "Podman socket did not appear" >&2
           exit 1
       - run: make build ENGINE=podman
-      # Rootless Podman cannot bind ports below 1024.
+      # No port variables: the scripts use their rootless Podman defaults (8080 and 8443).
       - run: make test DP_ENGINE=podman
-        env:
-          DP_HTTP_PORT: '18080'
-          DP_HTTPS_PORT: '18443'
 
   differential:
     runs-on: ubuntu-24.04
