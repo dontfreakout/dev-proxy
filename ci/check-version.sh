@@ -3,8 +3,8 @@
 #
 #   ci/check-version.sh [--root DIR] [--stable] [--tag REF]
 #
-# Reads LABEL version="X" from DIR/Dockerfile and the first VERSION= line of
-# DIR/start-proxy.sh (DIR defaults to the repository root). Fails when they
+# Reads the last LABEL version="X" from DIR/Dockerfile and the first line with VERSION= of
+# DIR/start-proxy.sh (the way clients read it) (DIR defaults to the repository root). Fails when they
 # differ. With --stable it also fails when the version is not a plain X.Y.Z
 # or when "bash -n start-proxy.sh" fails. With --tag REF it also fails when
 # REF is not v<version>. Prints the reason and exits 1 on failure.
@@ -41,8 +41,10 @@ done
 [ -f "$root/Dockerfile" ] || die "no $root/Dockerfile"
 [ -f "$root/start-proxy.sh" ] || die "no $root/start-proxy.sh"
 
-docker_version=$(grep -m 1 '^LABEL version=' "$root/Dockerfile" | cut -d '"' -f 2 || true)
-script_version=$(grep -m 1 '^VERSION=' "$root/start-proxy.sh" | cut -d = -f 2 | tr -d '"' || true)
+# Docker uses the last LABEL of a name. Clients read the script version with
+# exactly this parse: the first line that contains VERSION= (unanchored).
+docker_version=$(grep '^LABEL version=' "$root/Dockerfile" | tail -n 1 | cut -d '"' -f 2 || true)
+script_version=$(grep -m 1 "VERSION=" "$root/start-proxy.sh" | cut -d "=" -f 2 | tr -d '"' || true)
 
 [ -n "$docker_version" ] || die "no LABEL version=\"X\" in $root/Dockerfile"
 [ -n "$script_version" ] || die "no VERSION= line in $root/start-proxy.sh"

@@ -51,7 +51,14 @@ jobs:
       - uses: actions/checkout@v7
       # Every script version prefers Podman when it finds it. These runs test the Docker engine.
       - name: Remove Podman
-        run: sudo apt-get remove -y podman
+        run: |
+          if command -v podman >/dev/null; then
+            sudo apt-get remove -y podman
+          fi
+          if command -v podman >/dev/null; then
+            echo "podman is still on PATH" >&2
+            exit 1
+          fi
       - run: make build
       - name: Test on ports 80 and 443
         if: ${{ matrix.ports == 'default' }}

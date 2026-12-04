@@ -73,6 +73,58 @@ test_version_unknown_option_fails() {
 	assert_ne 0 "$status" "exit code"
 }
 
+# Clients read the first line that contains VERSION= (not only at line start).
+test_stable_rejects_version_in_comment_above() {
+	local T status=0
+	_mk_root 1.3.0 1.3.0
+	printf '#!/usr/bin/env bash\n# Bump VERSION=next before release\nVERSION=1.3.0\n' >"$T/start-proxy.sh"
+	"$CHECK_VERSION" --root "$T" --stable >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code"
+}
+
+test_stable_rejects_other_variable_above() {
+	local T status=0
+	_mk_root 1.3.0 1.3.0
+	printf '#!/usr/bin/env bash\nIMAGE_VERSION=latest\nVERSION=1.3.0\n' >"$T/start-proxy.sh"
+	"$CHECK_VERSION" --root "$T" --stable >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code"
+}
+
+test_version_reads_last_label() {
+	local T status=0
+	_mk_root 1.2.0 1.3.0
+	printf 'FROM scratch\nLABEL version="1.2.0"\nLABEL version="1.3.0"\n' >"$T/Dockerfile"
+	"$CHECK_VERSION" --root "$T"
+	assert_eq 0 $? "exit code with the last label equal to the script version"
+	printf 'FROM scratch\nLABEL version="1.3.0"\nLABEL version="1.2.0"\n' >"$T/Dockerfile"
+	"$CHECK_VERSION" --root "$T" >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code when only the first label matches"
+}
+
+_tags_fail() { # <ref> <tags text>
+	local status=0
+	printf '%s\n' "$2" | "$CHECK_TAGS" "$1" >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code for: $2"
+}
+
+test_tags_registry_allowlist() {
+	_tags_fail v1.3.0 'dontfreakout/dev-proxy:dev'
+	_tags_fail v1.3.0 'index.docker.io/dontfreakout/dev-proxy:dev'
+	_tags_fail v1.3.0 'registry.example.com/dontfreakout/dev-proxy:1.3.0'
+	_tags_fail v1.3.0-dev.1 'dontfreakout/dev-proxy:1.3.0-dev.1'
+}
+
+test_tags_need_a_tag_part() {
+	_tags_fail v1.3.0 'ghcr.io/dontfreakout/dev-proxy'
+	_tags_fail v1.3.0 'docker.io/dontfreakout/dev-proxy'
+}
+
+test_tags_strip_carriage_return() {
+	printf 'ghcr.io/dontfreakout/dev-proxy:1.3.0\r\nghcr.io/dontfreakout/dev-proxy:latest\r\n' | "$CHECK_TAGS" v1.3.0
+	assert_eq 0 $? "exit code"
+	_tags_fail v1.3.0-dev.1 "$(printf 'ghcr.io/dontfreakout/dev-proxy:latest\r')"
+}
+
 test_tags_prerelease_ok() {
 	printf 'ghcr.io/dontfreakout/dev-proxy:1.3.0-dev.1\nghcr.io/dontfreakout/dev-proxy:dev\n' | "$CHECK_TAGS" v1.3.0-dev.1
 	assert_eq 0 $? "exit code"

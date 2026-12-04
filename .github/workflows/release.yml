@@ -4,6 +4,9 @@ on:
   push:
     tags: ['v*']
 
+permissions:
+  contents: read
+
 jobs:
   guard:
     runs-on: ubuntu-24.04
@@ -45,8 +48,11 @@ jobs:
           images: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/dev-proxy
           tags: type=semver,pattern={{version}}
       - name: Check tag policy
+        env:
+          GHCR_TAGS: ${{ steps.meta-ghcr.outputs.tags }}
+          HUB_TAGS: ${{ steps.meta-hub.outputs.tags }}
         run: |
-          printf '%s\n%s\n' "${{ steps.meta-ghcr.outputs.tags }}" "${{ steps.meta-hub.outputs.tags }}" | sed '/^$/d' > tags.txt
+          printf '%s\n%s\n' "$GHCR_TAGS" "$HUB_TAGS" | sed '/^$/d' > tags.txt
           ci/check-tags.sh "$GITHUB_REF_NAME" < tags.txt
       - uses: docker/build-push-action@v7
         with:

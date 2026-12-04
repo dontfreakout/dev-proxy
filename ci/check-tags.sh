@@ -6,6 +6,7 @@
 # Reads image tags (one per line or comma-separated) from stdin. REF is the
 # git tag, for example v1.3.0 or v1.3.0-dev.1. Fails when:
 # - the list is empty;
+# - a tag does not start with ghcr.io/ or docker.io/, or has no :tag part;
 # - a docker.io tag does not end in :latest or :X.Y.Z (old start-proxy.sh
 #   scripts break for good when Docker Hub has any other tag);
 # - REF is a pre-release (contains "-") and a tag ends in :latest or starts
@@ -28,9 +29,17 @@ complain() {
 }
 
 while IFS= read -r line || [ -n "$line" ]; do
-	for tag in $(echo "$line" | tr ',' ' '); do
+	for tag in $(echo "$line" | tr -d '\r' | tr ',' ' '); do
 		count=$((count + 1))
 		suffix=${tag##*:}
+		case "$tag" in
+		ghcr.io/* | docker.io/*) ;;
+		*) complain "registry is not ghcr.io or docker.io (an implicit Docker Hub name is not allowed): $tag" ;;
+		esac
+		case "${tag##*/}" in
+		*:?*) ;;
+		*) complain "tag has no :tag part: $tag" ;;
+		esac
 		case "$tag" in
 		docker.io/*)
 			case "$suffix" in

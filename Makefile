@@ -1,5 +1,6 @@
 # Developer tasks. ENGINE is the container engine (docker or podman).
 ENGINE ?= docker
+DIFF_REF := docker.io/dontfreakout/dev-proxy:1.2.12
 SHELLCHECK_IMAGE ?= docker.io/koalaman/shellcheck:stable
 LINT_FILES := start-proxy.sh $(wildcard src/*.sh src/build/*.sh ci/*.sh) $(shell find tests -name '*.sh' -not -path 'tests/fixtures/*' | sort)
 
@@ -25,6 +26,10 @@ test-unit: ## Run the unit tests (no engine needed)
 test: ## Run the integration tests (needs "make build"; set DP_ENGINE, DP_HTTP_PORT, DP_HTTPS_PORT)
 	bash tests/run.sh
 
-diff-test: ## Compare the test image with dontfreakout/dev-proxy:1.2.12 on the default and the high ports
-	bash tests/diff/run.sh docker.io/dontfreakout/dev-proxy:1.2.12 dev-proxy:test
-	DP_HTTP_PORT=18080 DP_HTTPS_PORT=18443 bash tests/diff/run.sh docker.io/dontfreakout/dev-proxy:1.2.12 dev-proxy:test
+diff-test: ## Compare the test image with dontfreakout/dev-proxy:1.2.12 (the ports of DP_HTTP_PORT and DP_HTTPS_PORT, else default and high ports)
+	@if [ -n "$$DP_HTTP_PORT$$DP_HTTPS_PORT" ]; then \
+		bash tests/diff/run.sh $(DIFF_REF) dev-proxy:test; \
+	else \
+		bash tests/diff/run.sh $(DIFF_REF) dev-proxy:test && \
+		DP_HTTP_PORT=18080 DP_HTTPS_PORT=18443 bash tests/diff/run.sh $(DIFF_REF) dev-proxy:test; \
+	fi
