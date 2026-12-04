@@ -27,12 +27,13 @@ If another proxy already runs on your machine, use high ports and set the engine
 ```sh
 make build ENGINE=podman
 DP_ENGINE=podman DP_HTTP_PORT=18080 DP_HTTPS_PORT=18443 make test
-DP_ENGINE=podman DP_HTTP_PORT=18080 DP_HTTPS_PORT=18443 make diff-test ENGINE=podman
+DP_ENGINE=podman DP_HTTP_PORT=18080 DP_HTTPS_PORT=18443 make diff-test
 ```
 
 Do not run `make test` without the port variables when your own proxy holds those ports.
 `make diff-test` without port variables runs twice, on the default ports and on 18080 and 18443.
 The tests use fully qualified image names and need internet access to pull the test images.
+The test setup temporarily re-tags your local `docker.io/dontfreakout/dev-proxy:latest` and `ghcr.io/dontfreakout/dev-proxy:dev` to the test image, and restores them at the end (also after a run that crashed).
 
 ## Versions
 
@@ -61,7 +62,7 @@ Testers use the image with `DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:dev .
 
 Keep this order. The images must exist before the script reaches `master`.
 
-1. On `develop`, make the release commit: plain `X.Y.Z` in both versions, and the CHANGELOG entry.
+1. Make the release commit: plain `X.Y.Z` in both versions, and the CHANGELOG entry. It reaches `develop` through a pull request.
 2. Tag the release commit and push the tag:
    ```sh
    git tag vX.Y.Z

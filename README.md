@@ -133,8 +133,8 @@ The proxy is by default available to local machine on port 80 and 443. You can c
 #### All options:
 | Option              | Description                 | Default value                            |
 |---------------------|-----------------------------|------------------------------------------|
-| `-s`, `--secure`    | Port for https              | 443 for docker, 8443 for rootless podman |
-| `-i`, `--insecure`  | Port for http               | 80 for docker, 8080 for rootless podman  |
+| `-s`, `--secure`    | Port for https              | 443 for docker and rootful podman, 8443 for rootless podman |
+| `-i`, `--insecure`  | Port for http               | 80 for docker and rootful podman, 8080 for rootless podman |
 | `-n`, `--network`   | Name of the proxy network   | proxy_network                            |
 | `-c`, `--container` | Name of the proxy container | dev-proxy                                |
 | `-h`, `--help`      | Show help                   |                                          |
@@ -146,7 +146,8 @@ The proxy is by default available to local machine on port 80 and 443. You can c
 | `DEV_PROXY_IMAGE` | Image that the script starts (see [Testing pre-releases](#testing-pre-releases)) | `dontfreakout/dev-proxy:latest` |
 
 The script pulls the image only on the first start and on `update`. It does not update the image by itself.
-When a newer stable image or script exists, the script prints a note.
+At start and after `list`, the script checks for a newer stable script and image, and prints a note when one exists.
+The image check is skipped when `DEV_PROXY_IMAGE` is set.
 
 
 ### SSL certificate
@@ -158,8 +159,7 @@ You can follow the steps below to import the certificate.
 2. Click on `Authorities` tab
 3. Click on `Import`
 4. Select Root certificate from config folder
-    - Linux: `~/.config/dev-proxy/certs/RootCa.crt`
-    - MacOS: `~/Library/Application Support/dev-proxy/certs/RootCa.crt` or `~/.config/dev-proxy/certs/RootCa.crt`
+    - Linux and macOS: `~/.config/dev-proxy/certs/RootCa.crt` (the folder is `${XDG_CONFIG_HOME:-~/.config}/dev-proxy/certs` when `XDG_CONFIG_HOME` is set)
 5. Click on `Trust this certificate for identifying websites`
 6. Click on `OK`
 
@@ -169,8 +169,7 @@ You can follow the steps below to import the certificate.
 3. Click on `Authorities`
 4. Click on `Import`
 5. Select Root certificate from config folder
-    - Linux: `~/.config/dev-proxy/certs/RootCa.crt`
-    - MacOS: `~/Library/Application Support/dev-proxy/certs/RootCa.crt` or `~/.config/dev-proxy/certs/RootCa.crt`
+    - Linux and macOS: `~/.config/dev-proxy/certs/RootCa.crt` (the folder is `${XDG_CONFIG_HOME:-~/.config}/dev-proxy/certs` when `XDG_CONFIG_HOME` is set)
 6. Click on `OK`
 
 The proxy serves only the root certificate for download, at `/certs/RootCa.crt` (the vhost page has a link).
@@ -182,7 +181,7 @@ The proxy never replaces a root by itself. When the root expires within 30 days,
 and the `start-proxy.sh` output show a warning. To renew a root that dev-proxy made:
 
 1. Stop the proxy: `./start-proxy.sh stop`
-2. Delete the `RootCa.*` files in the certs folder (`~/.config/dev-proxy/certs`, on macOS also `~/Library/Application Support/dev-proxy/certs`).
+2. Delete the `RootCa.*` files in the certs folder (`${XDG_CONFIG_HOME:-~/.config}/dev-proxy/certs`, default `~/.config/dev-proxy/certs`, on Linux and macOS).
 3. Start the proxy: `./start-proxy.sh`
 4. Import the new `RootCa.crt` into your browsers and systems (see above). Remove the old root.
 

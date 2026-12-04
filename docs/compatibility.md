@@ -102,7 +102,7 @@ Integration cases are in `tests/cases/`. `tests/run.sh` runs `start_and_route` o
 | Run command, ports, `AUTOCERT`, SAN list, redirects, unknown host, `/vhosts.json`, `/certs/RootCa.crt`, `show-vhosts.sh --list` and `--json`, old scripts and the new script | `tests/cases/start_and_route.sh` |
 | direct start (no script), restart policy, `show-vhosts.sh --list` without a TTY, restart of the container | `tests/cases/direct_start.sh` |
 | Apps without `VIRTUAL_PORT`, several names in `VIRTUAL_HOST`, restart with the default command, root kept | `tests/cases/upstream_basics.sh` |
-| FastCGI, no keepalive, no buffering, `X-Forwarded-Host` with port, websocket, `ca.crt` does not enable client certificates | `tests/cases/compat_upstream.sh` |
+| FastCGI, no keepalive, no buffering, `X-Forwarded-Host` with port (this assertion runs only when the HTTPS port is not 443), websocket, `ca.crt` does not enable client certificates | `tests/cases/compat_upstream.sh` |
 | Apps that start at the same moment get one shared certificate | `tests/cases/concurrent_start.sh` |
 | Only `RootCa.crt` is served under `/certs/`, no key and no fallback page, also for a foreign root with a `0644` key | `tests/cases/certs_exposure.sh` |
 | Vhost page without internet (local Tailwind) | `tests/cases/offline_page.sh` |
@@ -111,6 +111,9 @@ Integration cases are in `tests/cases/`. `tests/run.sh` runs `start_and_route` o
 | New script with a 1.2.12 image and `DEV_PROXY_IMAGE`, no Docker Hub check for a custom image | `tests/cases/new_script_old_image.sh` |
 | Upgrade path: script 1.2.9 runs `update` while `master` serves the new script | `tests/cases/update_path.sh` |
 | Headers to apps, status codes and redirects compared with the 1.2.12 image, on the same requests | `tests/diff/run.sh` (requests in `tests/diff/requests.txt`, accepted differences in `tests/diff/accepted.txt`, empty today) |
+| `ROOTCA` rename (a root named `MyCa`: created, served, key not served, checked) | `tests/cases/certs_exposure.sh`, `tests/cases/root_ca.sh` (part 5) |
+| `LABEL version` | Only indirectly: `start_and_route` runs old scripts that read it, and `new_script_old_image.sh` checks the label of a 1.2.12 image. No test reads the label of the new image directly. |
+| Default entrypoint and command | `tests/cases/upstream_basics.sh` (checks that PID 1 runs `forego start -r`) |
 | Option parsing and command dispatch of the new script (bash 3.2 rules), update checks | `tests/unit/test_start_proxy.sh` |
 | Build-time edits to the upstream template fail loudly | `tests/unit/test_edit_template.sh` |
 | Version guard (`ci/check-version.sh`) and tag guard (`ci/check-tags.sh`) | `tests/unit/test_ci_checks.sh` |
