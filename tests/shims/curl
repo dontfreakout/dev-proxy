@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Test shim for curl. It serves fixtures for the two URLs that start-proxy.sh
+# fetches, so tests never touch the real master branch or Docker Hub:
+# - the master script: the content of $DP_MASTER_SCRIPT
+# - the Docker Hub tag list: "latest" and the version label of the image under test
+# Every other URL, and every URL when DP_OFFLINE is set, fails like an
+# unreachable host (exit 7).
+# Output goes to stdout, or to the file given with -o/--output.
+
+if [ -n "${DP_OFFLINE-}" ]; then
+	echo "curl: (7) test shim: offline" >&2
+	exit 7
+fi
+
+out=
+body=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o | --output)
+		out=$2
+		shift
+		;;
+	*raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh*)
+		body=master
+		;;
+	*hub.docker.com*dontfreakout/dev-proxy/tags*)
+		body=tags
+		;;
+	esac
+	shift
+done
+
+_body() {
+	case "$body" in
+	master) cat "$DP_MASTER_SCRIPT" ;;
+	tags) printf '{"count":2,"results":[{"name":"latest"},{"name":"%s"}]}\n' "$DP_IMAGE_LABEL" ;;
+	esac
+}
+
+if [ -z "$body" ]; then
+	echo "curl: (7) test shim: no fixture for this URL" >&2
+	exit 7
+fi
+
+if [ -n "$out" ]; then
+	_body >"$out"
+else
+	_body
+fi

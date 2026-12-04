@@ -1,0 +1,357 @@
+# shellcheck shell=bash
+# Integration test harness: settings, assertions and dp_* helpers.
+# tests/run.sh sources this file, then one case from tests/cases/, in a new
+# shell with "set -e" for each case run.
+#
+# Test objects: proxy container $DP_CONTAINER, app containers dp-app-<name>,
+# network $DP_NETWORK. dp_teardown removes exactly these.
+
+DP_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+DP_ENGINE=${DP_ENGINE:-docker}
+DP_IMAGE=${DP_IMAGE:-dev-proxy:test}
+# shellcheck disable=SC2034 # used by cases
+DP_REF_IMAGE=docker.io/dontfreakout/dev-proxy:1.2.12
+DP_LAUNCHER=${DP_LAUNCHER:-1.2.9}
+DP_SCRIPTS=${DP_SCRIPTS:-1.0.11 1.0.14 1.1.0 1.2.9}
+DP_HTTP_PORT=${DP_HTTP_PORT:-}
+DP_HTTPS_PORT=${DP_HTTPS_PORT:-}
+
+# Image names that the scripts start; dp_setup points them to DP_IMAGE.
+DP_LATEST_REF=docker.io/dontfreakout/dev-proxy:latest
+DP_DEV_REF=ghcr.io/dontfreakout/dev-proxy:dev
+DP_APP_IMAGE=docker.io/traefik/whoami
+DP_PHP_IMAGE=docker.io/library/php:8.4-fpm-alpine
+
+# shellcheck source=tests/lib/sandbox.sh
+. "$DP_REPO/tests/lib/sandbox.sh"
+
+############################### Assertions ####################################
+
+fail() { # <msg>
+	echo "FAIL: $1" >&2
+	exit 1
+}
+
+assert_eq() { # <expected> <actual> <msg>
+	if [ "$1" = "$2" ]; then
+		echo "ok: $3"
+	else
+		fail "$3"$'\n'"  expected: $1"$'\n'"  actual:   $2"
+	fi
+}
+
+assert_ne() { # <unexpected> <actual> <msg>
+	if [ "$1" != "$2" ]; then
+		echo "ok: $3"
+	else
+		fail "$3"$'\n'"  both values: $1"
+	fi
+}
+
+assert_contains() { # <haystack> <needle> <msg>
+	case "$1" in
+	*"$2"*) echo "ok: $3" ;;
+	*) fail "$3"$'\n'"  expected to contain: $2"$'\n'"  actual: $1" ;;
+	esac
+}
+
+assert_not_contains() { # <haystack> <needle> <msg>
+	case "$1" in
+	*"$2"*) fail "$3"$'\n'"  expected not to contain: $2"$'\n'"  actual: $1" ;;
+	*) echo "ok: $3" ;;
+	esac
+}
+
+############################### Setup and teardown ############################
+
+dp_setup() {
+	# A second dp_setup in one case starts again from a clean state.
+	if [ -n "${DP_TMP-}" ]; then
+		dp_teardown
+	fi
+
+	DP_TMP=$(mktemp -d "${TMPDIR:-/tmp}/dp-test.XXXXXX")
+	DP_CONTAINER=dp-test
+	DP_NETWORK=dp_test_net
+	trap dp_teardown EXIT
+
+	DP_USER_CONFIG_HOME=${DP_USER_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}}
+	export XDG_CONFIG_HOME=$DP_TMP/config
+	DP_CERTS=$XDG_CONFIG_HOME/dev-proxy/certs
+	mkdir -p "$XDG_CONFIG_HOME"
+	# Podman reads its own settings from $XDG_CONFIG_HOME/containers.
+	if [ -d "$DP_USER_CONFIG_HOME/containers" ]; then
+		ln -s "$DP_USER_CONFIG_HOME/containers" "$XDG_CONFIG_HOME/containers"
+	fi
+
+	_dp_remove_test_objects # left over from an interrupted run
+	DP_IMAGE_LABEL=$(_dp_image_label) || fail "image $DP_IMAGE not found: build or pull it first"
+	DP_SAVED_LATEST_ID=$(_dp_image_id "$DP_LATEST_REF")
+	DP_SAVED_DEV_ID=$(_dp_image_id "$DP_DEV_REF")
+	DP_TAGGED=1
+	"$DP_ENGINE" tag "$DP_IMAGE" "$DP_LATEST_REF"
+	"$DP_ENGINE" tag "$DP_IMAGE" "$DP_DEV_REF"
+
+	dp_sandbox_init
+}
+
+dp_teardown() {
+	[ -n "${DP_TMP-}" ] || return 0
+	_dp_remove_test_objects
+	if [ -n "${DP_TAGGED-}" ]; then
+		_dp_restore_tag "$DP_LATEST_REF" "$DP_SAVED_LATEST_ID"
+		_dp_restore_tag "$DP_DEV_REF" "$DP_SAVED_DEV_ID"
+	fi
+	_dp_remove_tmp
+	export XDG_CONFIG_HOME=$DP_USER_CONFIG_HOME
+	DP_TMP=
+	DP_TAGGED=
+}
+
+_dp_image_id() { # <image>; prints nothing when the image does not exist
+	"$DP_ENGINE" image inspect --format '{{.Id}}' "$1" 2>/dev/null || true
+}
+
+_dp_image_label() {
+	"$DP_ENGINE" image inspect --format '{{.Config.Labels.version}}' "$DP_IMAGE" 2>/dev/null
+}
+
+_dp_restore_tag() { # <ref> <saved image id or empty>
+	if [ -n "$2" ]; then
+		"$DP_ENGINE" tag "$2" "$1"
+	elif [ "$DP_ENGINE" = podman ]; then
+		podman untag "$DP_IMAGE" "$1"
+	else
+		docker rmi "$1" >/dev/null # removes only this tag: DP_IMAGE keeps its own
+	fi || echo "WARNING: could not restore the image tag $1" >&2
+}
+
+_dp_remove_test_objects() {
+	local name
+	for name in $("$DP_ENGINE" ps -a --format '{{.Names}}'); do
+		case "$name" in
+		"$DP_CONTAINER" | dp-app-*) _dp_remove_container "$name" ;;
+		esac
+	done
+	"$DP_ENGINE" network rm "$DP_NETWORK" >/dev/null 2>&1 || true
+}
+
+_dp_remove_container() { # <name>
+	"$DP_ENGINE" kill "$1" >/dev/null 2>&1 || true
+	"$DP_ENGINE" rm -f "$1" >/dev/null 2>&1 || true
+}
+
+_dp_remove_tmp() {
+	rm -rf "$DP_TMP" 2>/dev/null && return 0
+	# A rootful engine creates files as root in the certs folder: remove them
+	# through a container.
+	"$DP_ENGINE" run --rm --security-opt label=disable --entrypoint /bin/rm \
+		-v "$DP_TMP:/dp_tmp" "$DP_IMAGE" -rf /dp_tmp/config >/dev/null 2>&1 || true
+	rm -rf "$DP_TMP" || echo "WARNING: could not remove $DP_TMP" >&2
+}
+
+############################### Scripts and proxy #############################
+
+# Runs start-proxy.sh (old version or "new" = the repo copy) in the sandbox,
+# with the command first, because old scripts ignore a command after options.
+# Prints the output (stdout and stderr) and returns the script's exit code.
+dp_run_script() { # <version|new> [command]
+	local version=$1 source copy status=0
+	shift
+	if [ "$version" = new ]; then
+		source=$DP_REPO/start-proxy.sh
+	else
+		source=$DP_REPO/tests/fixtures/scripts/start-proxy-$version.sh
+	fi
+	[ -f "$source" ] || fail "no start-proxy.sh for version $version"
+
+	# A copy per test, because old scripts can replace their own file ($0).
+	copy=$DP_TMP/start-proxy-$version.sh
+	if [ ! -f "$copy" ]; then
+		cp "$source" "$copy"
+		chmod +x "$copy"
+	fi
+
+	local args=("$@" -c "$DP_CONTAINER" -n "$DP_NETWORK")
+	if [ -n "$DP_HTTPS_PORT" ]; then
+		args+=(-s "$DP_HTTPS_PORT")
+	fi
+	if [ -n "$DP_HTTP_PORT" ]; then
+		args+=(-i "$DP_HTTP_PORT")
+	fi
+
+	local DP_MASTER_SCRIPT=${DP_MASTER_SCRIPT:-$copy} DP_OFFLINE=${DP_OFFLINE-}
+	if [ "$version" != new ]; then
+		# 1.x scripts mount this folder but do not create it (Podman refuses a missing one).
+		mkdir -p "$XDG_CONFIG_HOME/dev-proxy/certs"
+		if ! "$DP_ENGINE" container inspect "$DP_CONTAINER" >/dev/null 2>&1; then
+			_dp_old_script_first_start "$version"
+		fi
+	fi
+
+	# Old scripts run "list" with "exec -it", which needs a terminal.
+	if [ "$version" != new ] && [ "${1-}" = list ]; then
+		dp_sandbox_run_tty "$copy" "${args[@]}" >"$DP_TMP/script.out" 2>&1 || status=$?
+	else
+		dp_sandbox_run "$copy" "${args[@]}" >"$DP_TMP/script.out" 2>&1 || status=$?
+	fi
+	tr -d '\r' <"$DP_TMP/script.out"
+	return "$status"
+}
+
+# Old scripts cannot create the container when it does not exist and they are
+# online: under "set -e", "LOCAL_VERSION=$($RUNNER inspect <missing container>)"
+# in their image check exits the script without a message. Prepare what a real
+# user of that version has (DP_OFFLINE is local to dp_run_script):
+_dp_old_script_first_start() { # <version>
+	if [ "$1" = 1.0.11 ]; then
+		# 1.0.11 runs the check on every run, so its users always have a
+		# container from an earlier script. 1.0.11 replaces it on every run.
+		"$DP_ENGINE" create --name "$DP_CONTAINER" "$DP_IMAGE" >/dev/null
+	else
+		# The others skip the check when offline (always 1.1.0, 50% 1.0.14 and 1.2.9).
+		DP_OFFLINE=1
+	fi
+}
+
+dp_proxy_up() {
+	dp_run_script "$DP_LAUNCHER" || fail "start-proxy.sh $DP_LAUNCHER failed"
+	_dp_wait_status 200 60 https localhost ||
+		fail "https://localhost did not answer within 60 s; last try: $(dp_status https localhost 2>&1)"
+	_dp_wait_for_events || fail "docker-gen in $DP_CONTAINER receives no engine events"
+}
+
+# docker-gen logs "Watching docker events" before its event stream is connected.
+# An app that starts in that gap is never routed. So start probe containers
+# (without VIRTUAL_HOST, so the config does not change) until docker-gen logs
+# the start event of one.
+_dp_wait_for_events() {
+	local end=$((SECONDS + 30)) id
+	while [ "$SECONDS" -lt "$end" ]; do
+		id=$("$DP_ENGINE" run -d --name dp-app-events-probe "$DP_APP_IMAGE") || return 1
+		for _ in 1 2 3 4 5 6; do
+			if "$DP_ENGINE" logs "$DP_CONTAINER" 2>&1 |
+				grep -q "Received event start for container ${id:0:12}"; then
+				_dp_remove_container dp-app-events-probe
+				return 0
+			fi
+			sleep 0.5
+		done
+		_dp_remove_container dp-app-events-probe
+	done
+	return 1
+}
+
+dp_exec() { # <command...>
+	"$DP_ENGINE" exec "$DP_CONTAINER" "$@"
+}
+
+# True unless the label of DP_IMAGE is a released 1.0.x, 1.1.x or 1.2.x version.
+dp_image_is_new() {
+	case "${DP_IMAGE_LABEL:-$(_dp_image_label)}" in
+	1.0.* | 1.1.* | 1.2.*) return 1 ;;
+	esac
+	return 0
+}
+
+############################### Apps ##########################################
+
+dp_start_app() { # <name> <virtual_host> [engine run args...]
+	local name=$1 virtual_host=$2
+	shift 2
+	"$DP_ENGINE" run -d --name "dp-app-$name" --net "$DP_NETWORK" \
+		-e "VIRTUAL_HOST=$virtual_host" "$@" "$DP_APP_IMAGE" >/dev/null ||
+		fail "cannot start app $name"
+}
+
+dp_start_php() { # <name> <virtual_host>
+	"$DP_ENGINE" run -d --name "dp-app-$1" --net "$DP_NETWORK" \
+		-e "VIRTUAL_HOST=$2" -e VIRTUAL_PROTO=fastcgi -e VIRTUAL_PORT=9000 \
+		--security-opt label=disable \
+		-v "$DP_REPO/tests/fixtures/php-fpm-ping.conf:/usr/local/etc/php-fpm.d/zz-ping.conf:ro" \
+		"$DP_PHP_IMAGE" >/dev/null ||
+		fail "cannot start PHP app $1"
+}
+
+dp_stop_app() { # <name>
+	_dp_remove_container "dp-app-$1"
+}
+
+dp_wait_route() { # <host> [path]
+	_dp_wait_status 200 30 https "$1" "${2-}" ||
+		fail "https://$1${2-} did not return 200 within 30 s; last try: $(dp_status https "$1" "${2-}" 2>&1)"
+}
+
+############################### HTTP ##########################################
+
+# Host port of the proxy: DP_HTTP_PORT/DP_HTTPS_PORT, else the scripts' default
+# (8080/8443 for rootless Podman, 80/443 otherwise).
+_dp_port() { # <http|https>
+	local port http=80 https=443
+	if [ "$DP_ENGINE" = podman ] && [ -S "/run/user/$(id -u)/podman/podman.sock" ]; then
+		http=8080
+		https=8443
+	fi
+	if [ "$1" = https ]; then
+		port=${DP_HTTPS_PORT:-$https}
+	else
+		port=${DP_HTTP_PORT:-$http}
+	fi
+	echo $((10#$port))
+}
+
+# URL with the port only for non-default ports, as the proxy writes redirects.
+dp_url() { # <scheme> <host> [path]
+	local port
+	port=$(_dp_port "$1")
+	if [ "$1:$port" = http:80 ] || [ "$1:$port" = https:443 ]; then
+		echo "$1://$2${3-}"
+	else
+		echo "$1://$2:$port${3-}"
+	fi
+}
+
+# Real curl to the proxy on 127.0.0.1; prints the body.
+dp_curl() { # <scheme> <host> [path] [curl args...]
+	local scheme=$1 host=$2 path=${3-}
+	shift 2
+	if [ $# -gt 0 ]; then
+		shift
+	fi
+	local args=(-sS --max-time 10 --resolve "$host:$(_dp_port "$scheme"):127.0.0.1")
+	if [ "$scheme" = https ]; then
+		args+=(--cacert "$DP_CERTS/RootCa.crt")
+	fi
+	command curl "${args[@]}" "$@" "$(dp_url "$scheme" "$host" "$path")"
+}
+
+dp_status() { # <scheme> <host> [path] [curl args...]
+	local scheme=$1 host=$2 path=${3-}
+	shift 2
+	if [ $# -gt 0 ]; then
+		shift
+	fi
+	dp_curl "$scheme" "$host" "$path" "$@" -o /dev/null -w '%{http_code}'
+}
+
+dp_location() { # <scheme> <host> [path] [curl args...]
+	local scheme=$1 host=$2 path=${3-}
+	shift 2
+	if [ $# -gt 0 ]; then
+		shift
+	fi
+	dp_curl "$scheme" "$host" "$path" "$@" -o /dev/null -D - |
+		tr -d '\r' | awk 'tolower($1) == "location:" { print $2 }'
+}
+
+_dp_wait_status() { # <code> <seconds> <scheme> <host> [path]
+	local code=$1 end=$((SECONDS + $2))
+	shift 2
+	while [ "$SECONDS" -lt "$end" ]; do
+		if [ "$(dp_status "$@" 2>/dev/null)" = "$code" ]; then
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Test shim for docker/podman, installed in the sandbox under the name $DP_ENGINE.
+# It forwards every command to the real engine, but never pulls: a pull would
+# replace the image under test, and a failed pull would stop old scripts (set -e).
+# The real engine runs with the host PATH, because it looks up its own helpers there.
+
+if [ "${1-}" = pull ]; then
+	echo "pull skipped by test shim"
+	exit 0
+fi
+
+PATH=$DP_HOST_PATH exec "$DP_REAL_ENGINE" "$@"
