@@ -11,8 +11,14 @@ status=0
 # One run at a time. docker-gen can start a run before the last one ends (its
 # resync after a reconnect to the engine or after a SIGHUP runs in another
 # goroutine), and two runs would write the shared certificate at the same time.
-exec 9>/run/lock/dev-proxy-notify.lock
-flock 9
+# "command" keeps a failed open from ending the script (exec is a special
+# builtin: without "command", dash exits before the reload). Without the lock,
+# the run goes on.
+if command exec 9>/run/lock/dev-proxy-notify.lock; then
+    flock 9
+else
+    echo "dev-proxy: notify lock unavailable, continuing without it" >&2
+fi
 
 if [ -n "$AUTOCERT" ]; then
     if ! /app/auto-cert.sh; then

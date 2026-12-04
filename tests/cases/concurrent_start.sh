@@ -35,21 +35,37 @@ for round in 1 2 3; do
 done
 echo "ok: apps started one after another are routed over HTTPS"
 
-# The same timing without luck: two notify-listener.sh runs right after each
-# other (as docker-gen runs them for two changes), from the start of a second.
-# nginx must then serve the newest shared certificate.
-_served_serial() {
-	openssl s_client -connect "127.0.0.1:$(_dp_port https)" -servername localhost </dev/null 2>/dev/null |
-		openssl x509 -noout -serial
-}
-for try in 1 2 3 4 5; do
-	# shellcheck disable=SC2016 # runs in the proxy container
-	dp_exec sh -c 'while [ "$(date +%N)" -gt 200000000 ]; do :; done
-		/app/notify-listener.sh && /app/notify-listener.sh' >/dev/null 2>&1 ||
-		fail "notify-listener.sh failed"
-	sleep 1
-	assert_eq "$(openssl x509 -in "$DP_CERTS/shared.crt" -noout -serial)" "$(_served_serial)" \
-		"newest shared certificate served after two quick notify runs ($try)"
+# The cause of the stale certificate, made certain. nginx (1.27.4 and later)
+# keeps a certificate file of the last reload when its inode and modification
+# time (in seconds) did not change. The script below writes a new shared
+# certificate, sets the modification time of the files back to the time of the
+# certificate nginx loaded last, and reloads nginx. nginx must then serve the
+# new certificate. It holds the lock of notify-listener.sh, so no other notify
+# run changes the files in between, and it compares the served and the disk
+# serial in the same step.
+# shellcheck disable=SC2016 # runs in the proxy container
+_stale_check='
+exec 9>/run/lock/dev-proxy-notify.lock
+flock 9
+crt=/etc/nginx/certs/shared.crt
+key=/etc/nginx/certs/shared.key
+mtime=$(stat -c %Y "$crt")
+/app/auto-cert.sh >/dev/null 2>&1 || { echo "auto-cert.sh failed"; exit 1; }
+touch -d "@$mtime" "$crt" "$key"
+nginx -s reload 2>/dev/null || { echo "reload failed"; exit 1; }
+disk=$(openssl x509 -in "$crt" -noout -serial)
+# The reload is asynchronous: give the new workers up to 5 s.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	served=$(openssl s_client -connect 127.0.0.1:${HTTPS_PORT:-443} -servername localhost </dev/null 2>/dev/null | openssl x509 -noout -serial)
+	[ "$served" = "$disk" ] && break
+	sleep 0.5
+done
+echo "$disk|$served"
+'
+for try in 1 2 3; do
+	result=$(dp_exec sh -c "$_stale_check") || fail "stale certificate check failed: $result"
+	assert_eq "${result%%|*}" "${result#*|}" \
+		"newest shared certificate served after a reload with the old modification time ($try)"
 done
 
 sans=$(dp_exec openssl x509 -in /etc/nginx/certs/shared.crt -noout -ext subjectAltName)

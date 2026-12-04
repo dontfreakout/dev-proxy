@@ -37,6 +37,16 @@ _assert_no_vhosts() { # <msg>
 	fi
 }
 
+# dp_proxy_up returns before the first notify run writes vhosts.json (the image
+# has none, so the page fallback answers with HTML). Wait for the array.
+for _ in $(seq 1 15); do
+	curl_body=$(dp_curl https localhost /vhosts.json 2>/dev/null || true)
+	printf '%s' "$curl_body" | "$DP_ENGINE" exec -i "$DP_CONTAINER" jq -e 'type == "array"' >/dev/null 2>&1 && break
+	sleep 1
+done
+printf '%s' "$curl_body" | "$DP_ENGINE" exec -i "$DP_CONTAINER" jq -e 'type == "array"' >/dev/null 2>&1 ||
+	fail "vhosts.json is not a JSON array 15 s after the proxy started: $curl_body"
+
 _assert_no_vhosts "empty vhosts.json"
 assert_contains "$(dp_curl https localhost /)" "DevProxy" "page loads with no apps"
 
