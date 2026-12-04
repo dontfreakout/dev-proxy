@@ -27,7 +27,14 @@
         <li><a href="#installation">Installation</a></li>
       </ul>
     </li>
-    <li><a href="#usage">Usage</a></li>
+    <li>
+      <a href="#usage">Usage</a>
+      <ul>
+        <li><a href="#ssl-certificate">SSL certificate</a></li>
+        <li><a href="#root-ca-expired">Root CA expired</a></li>
+        <li><a href="#testing-pre-releases">Testing pre-releases</a></li>
+      </ul>
+    </li>
     <li><a href="#roadmap">Roadmap</a></li>
     <li><a href="#contributing">Contributing</a></li>
     <li><a href="#license">License</a></li>
@@ -39,6 +46,7 @@
 
 ### Prerequisites
 To use this project you need to have Docker or Podman installed. No other dependencies are required.
+The script runs with the system bash on macOS (bash 3.2). GNU `getopt` is not needed.
 
 ### Installation
 You can download the script and run it from there. Alternatively you can clone the repository and run the script from there
@@ -58,6 +66,8 @@ for example:
 ```sh
 mv start-proxy.sh ~/.local/bin/dev-proxy
 ```
+Keep the script as a real file in your `PATH`, not as a symlink. The `update` command replaces the script file.
+If you use a symlink, `update` replaces the symlink with a regular file.
 
 ## Usage
 
@@ -111,7 +121,7 @@ After starting the proxy, you can open the [localhost](https://localhost) page i
 |-------------|----------------------------------------|
 | `list`      | List currently available vhost urls    |
 | `stop`      | Stop the proxy                         |
-| `update`    | Update proxy container                 |
+| `update`    | Update the script and the proxy container |
 | `uninstall` | Remove the proxy container and network |
 
 #### Exposed ports:
@@ -130,6 +140,14 @@ The proxy is by default available to local machine on port 80 and 443. You can c
 | `-h`, `--help`      | Show help                   |                                          |
 | `-v`, `--version`   | Show version                |                                          |
 
+#### Environment variables:
+| Variable          | Description                                                        | Default value                    |
+|-------------------|--------------------------------------------------------------------|----------------------------------|
+| `DEV_PROXY_IMAGE` | Image that the script starts (see [Testing pre-releases](#testing-pre-releases)) | `dontfreakout/dev-proxy:latest` |
+
+The script pulls the image only on the first start and on `update`. It does not update the image by itself.
+When a newer stable image or script exists, the script prints a note.
+
 
 ### SSL certificate
 The proxy uses a self-signed certificate. To add it to your browser and get rid of the warning you need to import the root certificate.
@@ -140,8 +158,8 @@ You can follow the steps below to import the certificate.
 2. Click on `Authorities` tab
 3. Click on `Import`
 4. Select Root certificate from config folder
-    - Linux: `~/.config/dev-proxy/certs/rootCA.crt`
-    - MacOS: `~/Library/Application Support/dev-proxy/certs/rootCA.crt` or `~/.config/dev-proxy/certs/rootCA.crt`
+    - Linux: `~/.config/dev-proxy/certs/RootCa.crt`
+    - MacOS: `~/Library/Application Support/dev-proxy/certs/RootCa.crt` or `~/.config/dev-proxy/certs/RootCa.crt`
 5. Click on `Trust this certificate for identifying websites`
 6. Click on `OK`
 
@@ -151,9 +169,35 @@ You can follow the steps below to import the certificate.
 3. Click on `Authorities`
 4. Click on `Import`
 5. Select Root certificate from config folder
-    - Linux: `~/.config/dev-proxy/certs/rootCA.crt`
-    - MacOS: `~/Library/Application Support/dev-proxy/certs/rootCA.crt` or `~/.config/dev-proxy/certs/rootCA.crt`
+    - Linux: `~/.config/dev-proxy/certs/RootCa.crt`
+    - MacOS: `~/Library/Application Support/dev-proxy/certs/RootCa.crt` or `~/.config/dev-proxy/certs/RootCa.crt`
 6. Click on `OK`
+
+The proxy serves only the root certificate for download, at `/certs/RootCa.crt` (the vhost page has a link).
+Every other path under `/certs/` returns 404.
+
+### Root CA expired
+Root certificates that dev-proxy made before version 1.3.0 are valid for 1024 days. A new root is valid for 10 years.
+The proxy never replaces a root by itself. When the root expires within 30 days, or has expired, the proxy container log
+and the `start-proxy.sh` output show a warning. To renew a root that dev-proxy made:
+
+1. Stop the proxy: `./start-proxy.sh stop`
+2. Delete the `RootCa.*` files in the certs folder (`~/.config/dev-proxy/certs`, on macOS also `~/Library/Application Support/dev-proxy/certs`).
+3. Start the proxy: `./start-proxy.sh`
+4. Import the new `RootCa.crt` into your browsers and systems (see above). Remove the old root.
+
+If you use another root (for example a company CA), the warning says that it is managed outside dev-proxy. Renew it there.
+
+### Testing pre-releases
+Pre-release images (`X.Y.Z-dev.N` and the `dev` tag) are on GitHub Container Registry only, not on Docker Hub.
+To test the latest pre-release, set `DEV_PROXY_IMAGE`:
+```sh
+DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:dev ./start-proxy.sh
+```
+The script pulls this image on the first start. To switch an existing proxy, run `./start-proxy.sh uninstall` first.
+
+The `update` command always downloads the stable script from `master`. A tester who runs `update` goes back to the stable script.
+A pre-release script tells you when the matching stable release exists.
 
 
 ## Roadmap
@@ -169,28 +213,13 @@ See [CHANGELOG.md](CHANGELOG.md) for more information on what has changed recent
 ## Contributing
 Contributions are what make the open source community such an amazing place to learn, inspire, and create. Any contributions you make are **greatly appreciated**.
 
-### Build and Deployment
-This project uses GitHub Actions to automatically build and deploy Docker images to GitHub Container Registry (ghcr.io) when a new git tag is created.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for the branch model, how to run the tests, and how to make a pre-release or a release.
+The compatibility rules are in [docs/compatibility.md](docs/compatibility.md).
 
-#### Creating a new release
-1. Update the version in the Dockerfile (`LABEL version="x.y.z"`)
-2. Commit and push your changes
-3. Create and push a new git tag:
-   ```sh
-   git tag v1.2.10
-   git push origin v1.2.10
-   ```
-4. The GitHub workflow will automatically build the Docker image for both amd64 and arm64 architectures and push it to ghcr.io with the tag matching the git tag.
-
-#### Manual building
-You can also build the image manually using the Makefile:
+### Manual building
+You can build the image locally with the Makefile (`ENGINE=podman` selects Podman):
 ```sh
 make build
-```
-
-Or build without caching:
-```sh
-make build-nc
 ```
 
 ## License
