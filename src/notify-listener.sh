@@ -8,6 +8,12 @@
 VHOSTS_JSON=/app/html/vhosts.json
 status=0
 
+# One run at a time. docker-gen can start a run before the last one ends (its
+# resync after a reconnect to the engine or after a SIGHUP runs in another
+# goroutine), and two runs would write the shared certificate at the same time.
+exec 9>/run/lock/dev-proxy-notify.lock
+flock 9
+
 if [ -n "$AUTOCERT" ]; then
     if ! /app/auto-cert.sh; then
         echo "notify-listener.sh: auto-cert.sh failed" >&2

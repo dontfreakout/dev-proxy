@@ -54,9 +54,17 @@ _generate_shared_cert() {
   openssl req -new -nodes -newkey rsa:2048 -keyout ${LOCALHOST_CERT_PATH}.key -out ${LOCALHOST_CERT_PATH}.csr -subj "/C=CZ/ST=Stateless/L=GingerbreadCity/O=Localhost-Certificates/CN=localhost.local"
   openssl x509 -req -sha256 -days ${SHARED_CERT_DAYS} -in ${LOCALHOST_CERT_PATH}.csr -CA ${ROOT_CA_PATH}.pem -CAkey ${ROOT_CA_PATH}.key -CAcreateserial -extfile ${DOMAINS_EXT_FILE} -out ${LOCALHOST_CERT_PATH}.crt
 
-  # Copy and overwrite certificates to nginx certs dir
-  cp ${LOCALHOST_CERT_PATH}.crt ${SERVER_CERT_DIR}/
-  cp ${LOCALHOST_CERT_PATH}.key ${SERVER_CERT_DIR}/
+  # Copy and overwrite certificates to nginx certs dir. Each file goes to a
+  # temporary file in the same dir first and then replaces the old file (mv
+  # is atomic there): nginx never reads a partly written file, and each new
+  # certificate is a new file (inode). nginx (ssl_object_cache_inheritable,
+  # on by default since 1.27.4) keeps a certificate from the last reload when
+  # the inode and the modification time (in seconds) of its file did not
+  # change, so a cp into the old file in the same second is not loaded.
+  cp "${LOCALHOST_CERT_PATH}.crt" "${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.crt.tmp"
+  cp "${LOCALHOST_CERT_PATH}.key" "${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.key.tmp"
+  mv -f "${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.key.tmp" "${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.key"
+  mv -f "${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.crt.tmp" "${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.crt"
 }
 
 _init() {

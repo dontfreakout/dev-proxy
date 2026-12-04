@@ -6,9 +6,8 @@
 dp_setup
 dp_proxy_up
 dp_start_app app app.localhost -e VIRTUAL_PORT=80
-dp_wait_route app.localhost
-# one container at a time: two quick starts can race the cert regeneration and the nginx reload
 dp_start_php php php.localhost
+dp_wait_route app.localhost
 # fastcgi: neither 1.2.x nor this image has a fastcgi.conf, so php-fpm cannot find
 # a script and answers 404 "File not found." (also the 1.2.12 answer). That
 # answer still proves that the request reached php-fpm through the proxy.
