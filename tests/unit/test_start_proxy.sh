@@ -182,14 +182,64 @@ test_two_commands_fail() {
 	assert_eq 1 "$status" "exit code"
 	_run _parse_args stop -s 1 stop
 	assert_eq 1 "$status" "exit code for a repeated command"
+	_run _parse_args start list
+	assert_eq 1 "$status" "exit code for start and a command"
+	_run _parse_args foo stop
+	assert_eq 1 "$status" "exit code for an unknown word and a command"
 }
 
-test_unknown_command_fails() {
-	local out status
+# "start" is a silent alias of "no command".
+test_start_word_starts() {
+	local out status log
 	_load
-	_run _parse_args sotp
-	assert_eq 1 "$status" "exit code"
-	assert_contains "$out" "sotp" "message names the command"
+	_parse_args start 2>"$UNIT_TMP/err"
+	assert_eq start "$COMMAND" "command"
+	assert_eq "" "$(cat "$UNIT_TMP/err")" "no warning"
+
+	_stub_engine docker
+	_check_socket() { :; }
+	_maybe_check_for_updates() { :; }
+	_run main start -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_not_contains "$out" "Unknown command" "no warning"
+	log=$(cat "$ENGINE_LOG")
+	assert_contains "$log" "run -d --name dp-unit-proxy --net dp_unit_net" "proxy started"
+}
+
+# Old scripts started the proxy for any unknown word (users' scripts may run
+# "start-proxy.sh up"): keep that, with a warning.
+test_unknown_word_warns_and_starts() {
+	local out status log
+	_load
+	_parse_args restart -c x 2>"$UNIT_TMP/err" >"$UNIT_TMP/stdout"
+	assert_eq start "$COMMAND" "command resolves to start"
+	assert_eq x "$CONTAINER_NAME" "options after the word still count"
+	assert_eq "Unknown command 'restart', starting the proxy (see --help)." "$(cat "$UNIT_TMP/err")" "warning on stderr"
+	assert_eq "" "$(cat "$UNIT_TMP/stdout")" "nothing on stdout"
+
+	_load
+	_stub_engine docker
+	_check_socket() { :; }
+	_maybe_check_for_updates() { :; }
+	_run main up -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$out" "Unknown command 'up', starting the proxy (see --help)." "warning"
+	log=$(cat "$ENGINE_LOG")
+	assert_contains "$log" "run -d --name dp-unit-proxy --net dp_unit_net" "proxy started"
+}
+
+# Colours only for a terminal: help in a pipe or a file is plain text.
+test_usage_has_no_escape_codes() {
+	local out
+	_load
+	out=$(_usage)
+	assert_contains "$out" "Usage: " "usage text"
+	assert_not_contains "$out" '\033' "no \\033 text"
+	assert_not_contains "$out" $'\033' "no ESC byte"
+	out=$("$BASH" "$SCRIPT_UNDER_TEST" -h)
+	assert_contains "$out" "Usage: " "usage text of -h"
+	assert_not_contains "$out" '\033' "no \\033 text from -h"
+	assert_not_contains "$out" $'\033' "no ESC byte from -h"
 }
 
 test_version_flag() {

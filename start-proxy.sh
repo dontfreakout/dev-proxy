@@ -9,9 +9,16 @@ USER_ID=$(id -u)
 SCRIPT_URL=https://raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh
 CONTAINER_TAGS_URL=https://registry.hub.docker.com/v2/repositories/dontfreakout/dev-proxy/tags/
 
-bold='\033[1m'
-normal='\033[0m'
-italic='\033[3m'
+# Text styles only for a terminal: in a pipe or a file the output is plain text.
+if [ -t 1 ]; then
+	bold=$'\033[1m'
+	normal=$'\033[0m'
+	italic=$'\033[3m'
+else
+	bold=
+	normal=
+	italic=
+fi
 
 _usage() {
 	cat <<-EOF
@@ -255,6 +262,7 @@ _show_vhosts() {
 	if _is_container_running; then
 		echo "Showing available vhosts"
 		echo "-----------------------------------------------"
+		# fd 3 = our stdout, because in "$(...)" fd 1 is a pipe and never a terminal.
 		{ tty_flag=$(_exec_tty_flag 3); } 3>&1
 		# show-vhosts.sh exits non-zero when there are no vhosts, after its message.
 		# shellcheck disable=SC2086 # no flag or one flag
@@ -301,8 +309,9 @@ _arg_error() { # <message>
 }
 
 # Sets SECURE_PORT, INSECURE_PORT, NETWORK_NAME and CONTAINER_NAME from the
-# options, and COMMAND (empty when there is none). The command can come
-# before, between or after the options. An option value can be given as
+# options, and COMMAND (empty when there is none; "start" for "start" and for
+# an unknown word). The command can come before, between or after the
+# options; a second command is an error. An option value can be given as
 # "-s V", "-sV", "--secure V" or "--secure=V". Plain bash, because the BSD
 # getopt of macOS has no long options.
 _parse_args() {
@@ -341,15 +350,24 @@ _parse_args() {
 			echo "dev-proxy version $VERSION"
 			exit 0
 			;;
-		list | stop | update | uninstall)
+		-*) _arg_error "unknown option $option" ;;
+		*)
 			[ -z "$COMMAND" ] || _arg_error "only one command is allowed: $COMMAND, $option"
 			COMMAND=$option
 			;;
-		-*) _arg_error "unknown option $option" ;;
-		*) _arg_error "unknown command $option" ;;
 		esac
 		shift
 	done
+
+	# Old scripts started the proxy for any other word, and users' scripts may
+	# rely on it ("start-proxy.sh start"): keep that, with a warning.
+	case "$COMMAND" in
+	"" | start | list | stop | update | uninstall) ;;
+	*)
+		echo "Unknown command '$COMMAND', starting the proxy (see --help)." >&2
+		COMMAND=start
+		;;
+	esac
 }
 
 ############################### Main #########################################
@@ -375,8 +393,8 @@ main() {
 	esac
 }
 
-# Run main when the script is executed or read from stdin ("curl ... | bash"),
-# but not when it is sourced (unit tests).
+# Run main when the script is executed, but not when it is sourced (unit tests).
+# BASH_SOURCE is empty when bash reads the script from stdin ("curl ... | bash").
 if [ "${BASH_SOURCE[0]-}" = "$0" ] || [ -z "${BASH_SOURCE[0]-}" ]; then
 	main "$@"
 fi
