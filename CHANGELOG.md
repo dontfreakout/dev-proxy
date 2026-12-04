@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.12
+### Bug fixes
+- Made the shared certificate acceptable to Safari and iOS ([#4](https://github.com/dontfreakout/dev-proxy/pull/4)):
+  - certificate validity is now 825 days (Apple limit) instead of 1024 days
+  - added the `serverAuth` extended key usage
+  - `127.0.0.1` is now an IP SAN entry instead of a DNS entry
+- Fixed the image build: Debian 11 (bullseye) is end-of-life, so `apt` now uses `archive.debian.org`
+
 ## 1.2.11
 ### Enhancements
 - Added SSL certificate download functionality from the vhost page (see help button)
