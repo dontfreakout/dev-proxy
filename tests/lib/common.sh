@@ -323,6 +323,21 @@ dp_exec() { # <command...>
 	"$DP_ENGINE" exec "$DP_CONTAINER" "$@"
 }
 
+# True when a running container that is not a test object has a VIRTUAL_HOST.
+# The test proxy's docker-gen sees every container on the engine, so then the
+# proxy can never have zero vhosts (a developer machine; CI engines are clean).
+dp_foreign_vhosts_present() {
+	local ids names
+	ids=$("$DP_ENGINE" ps -q) || fail "cannot list the running containers"
+	[ -n "$ids" ] || return 1
+	# shellcheck disable=SC2016,SC2086 # a Go template; one argument per ID
+	names=$(set -o pipefail; "$DP_ENGINE" inspect --format \
+		'{{$name := .Name}}{{range .Config.Env}}{{$name}}={{.}}{{println}}{{end}}' $ids |
+		awk -F= '$2 == "VIRTUAL_HOST" && $3 != "" { sub(/^\//, "", $1); print $1 }') ||
+		fail "cannot inspect the running containers"
+	printf '%s\n' "$names" | grep -v -x -e "$DP_CONTAINER" -e 'dp-app-.*' -e '' >/dev/null
+}
+
 # True unless the label of DP_IMAGE is a released 1.0.x, 1.1.x or 1.2.x version.
 dp_image_is_new() {
 	case "${DP_IMAGE_LABEL:-$(_dp_image_label)}" in
