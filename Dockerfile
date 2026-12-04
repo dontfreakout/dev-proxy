@@ -9,6 +9,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 
 COPY ./src/dev_proxy.conf /etc/nginx/conf.d/dev_proxy.conf
+COPY ./src/proxy.conf /etc/nginx/proxy.conf
 
 # Vhost page
 COPY ./src/html /app/html
