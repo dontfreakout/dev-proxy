@@ -19,6 +19,7 @@ func fakeEnv(home string, env map[string]string) System {
 		GOOS:         "linux",
 		ReadFile:     os.ReadFile,
 		EvalSymlinks: func(p string) (string, error) { return p, nil },
+		Readlink:     func(string) (string, error) { return "", os.ErrInvalid },
 	}
 }
 

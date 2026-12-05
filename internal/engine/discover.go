@@ -52,6 +52,7 @@ type System struct {
 	GOOS         string
 	ReadFile     func(string) ([]byte, error)
 	EvalSymlinks func(string) (string, error)
+	Readlink     func(string) (string, error)
 	Ping         func(ctx context.Context, host string) (PingInfo, error)
 }
 
@@ -65,6 +66,7 @@ func OSSystem() System {
 		GOOS:         runtime.GOOS,
 		ReadFile:     os.ReadFile,
 		EvalSymlinks: filepath.EvalSymlinks,
+		Readlink:     os.Readlink,
 		Ping:         osPing,
 	}
 }
@@ -134,12 +136,7 @@ func Discover(ctx context.Context, sys System) ([]Endpoint, []Attempt) {
 	var atts []Attempt
 	seen := map[string]bool{}
 
-	resolve := func(path string) string {
-		if r, err := sys.EvalSymlinks(path); err == nil {
-			return r
-		}
-		return path
-	}
+	resolve := func(path string) string { return resolvePath(sys, path) }
 	hasPodman := func() bool {
 		for _, e := range eps {
 			if e.Kind == Podman {
@@ -204,4 +201,23 @@ func Discover(ctx context.Context, sys System) ([]Endpoint, []Attempt) {
 		ep.Mount = "/var/run/docker.sock"
 	}
 	return append(eps, ep), atts
+}
+
+// resolvePath follows the symlinks of path. EvalSymlinks fails when a target
+// folder is not searchable (for example /run/podman for a normal user); then
+// the path resolves one level with Readlink, so a symlink to such a socket
+// still matches its target.
+func resolvePath(sys System, path string) string {
+	if r, err := sys.EvalSymlinks(path); err == nil {
+		return r
+	}
+	if sys.Readlink != nil {
+		if t, err := sys.Readlink(path); err == nil {
+			if !filepath.IsAbs(t) {
+				t = filepath.Join(filepath.Dir(path), t)
+			}
+			return filepath.Clean(t)
+		}
+	}
+	return path
 }

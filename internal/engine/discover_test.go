@@ -29,6 +29,12 @@ type answer struct {
 
 func tableSystem(env map[string]string, answers map[string]answer, links map[string]string) System {
 	sys := fakeEnv(t0Home, env)
+	sys.Readlink = func(p string) (string, error) {
+		if l, ok := links[p]; ok {
+			return l, nil
+		}
+		return "", os.ErrInvalid
+	}
 	sys.EvalSymlinks = func(p string) (string, error) {
 		if l, ok := links[p]; ok {
 			return l, nil
@@ -239,5 +245,68 @@ func TestOSSystemPingMissingSocket(t *testing.T) {
 	_, err := OSSystem().Ping(context.Background(), "unix:///nonexistent/dp.sock")
 	if err == nil {
 		t.Fatal("want an error")
+	}
+}
+
+// A fake EvalSymlinks that fails like on a host where /run/podman is not
+// searchable: the symlink must still match its target through Readlink.
+func TestDiscoverDeniedSymlinkWhenEvalSymlinksFails(t *testing.T) {
+	denied := &os.PathError{Op: "dial", Path: rootful, Err: os.ErrPermission}
+	sys := tableSystem(nil, map[string]answer{
+		rootless: {info: PingInfo{Libpod: true}},
+		rootful:  {err: denied},
+	}, map[string]string{dockerSk: rootful})
+	sys.EvalSymlinks = func(p string) (string, error) {
+		if p == dockerSk {
+			return "", &os.PathError{Op: "lstat", Path: rootful, Err: os.ErrPermission}
+		}
+		return p, nil
+	}
+	eps, atts := Discover(context.Background(), sys)
+	if len(eps) != 1 || eps[0].Desc != "Podman (rootless)" {
+		t.Fatalf("eps=%v", eps)
+	}
+	if len(atts) != 1 || atts[0].Host != "unix://"+rootful {
+		t.Fatalf("want one attempt, atts=%v", atts)
+	}
+}
+
+func TestResolveRealSymlinkIntoDeniedFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can search every folder")
+	}
+	dir, err := os.MkdirTemp("", "dpres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(filepath.Join(dir, "d"), 0o700)
+		_ = os.RemoveAll(dir)
+	})
+	d := filepath.Join(dir, "d")
+	if err := os.Mkdir(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(d, "p.sock")
+	link := filepath.Join(dir, "docker.sock")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	relLink := filepath.Join(dir, "rel.sock")
+	if err := os.Symlink("d/p.sock", relLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d, 0); err != nil {
+		t.Fatal(err)
+	}
+	sys := OSSystem()
+	if _, err := sys.EvalSymlinks(link); err == nil {
+		t.Skip("EvalSymlinks does not fail on this host")
+	}
+	if got := resolvePath(sys, link); got != target {
+		t.Errorf("absolute link: got %q, want %q", got, target)
+	}
+	if got := resolvePath(sys, relLink); got != target {
+		t.Errorf("relative link: got %q, want %q", got, target)
 	}
 }
