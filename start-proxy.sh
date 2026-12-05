@@ -11,10 +11,10 @@
 # this way. "ci/check-version.sh --bootstrap" checks it. Do not use the version
 # text with "=" in a line above the version line.
 VERSION=1.4.0-dev.1
-SHA256_linux_amd64=2c4416e56eefb0de19065f3059fe5c47dfad7ac69b973e1dbac17166ec70eb49
-SHA256_linux_arm64=46665de6d5638b663153186b60ff3c445ae74bc585b335d5af441e2ad927ac3f
-SHA256_darwin_amd64=3788a573050010e766b9d79b67b8aca5e9f39a3088100460f3a8a8aa0e16b05f
-SHA256_darwin_arm64=28374aadf26231fe33427e7347e852330b7b8b59edaf553a43dc8007f222146e
+SHA256_linux_amd64=062c0bbf0ef8a2fede48898506132e77b4988301010a0dbd892412c64e6b3be9
+SHA256_linux_arm64=bfd69537202fcc0977ff4bcd57d92f5dc294dde7f6e0b2d18144f0d8cfd1cacd
+SHA256_darwin_amd64=a01f3955fbf214a86bccf599c1fb989c962f74179d99d65beef77022d666d520
+SHA256_darwin_arm64=ffe071b0ba003ae697e4a81f46c8de90d45ff0bacf84065f8e559ccc32710b31
 set -e
 
 RELEASE_URL=${DEV_PROXY_TEST_RELEASE_URL:-https://github.com/dontfreakout/dev-proxy/releases/download}
