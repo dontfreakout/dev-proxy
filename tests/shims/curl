@@ -4,10 +4,10 @@
 # - the master script: the content of $DP_MASTER_SCRIPT
 # - the Docker Hub tag list: the content of $DP_TMP/hub-tags.json ("latest" and
 #   the version label of the image under test, see dp_sandbox_init)
-# A file:// URL (the bootstrap downloads the launcher from the local release
-# folder, see DEV_PROXY_TEST_RELEASE_URL) goes to the real curl with all
-# arguments. Every other URL, and every URL when DP_OFFLINE is set, fails like
-# an unreachable host (exit 7).
+# A call whose URLs are all file:// URLs (the bootstrap downloads the launcher
+# from the local release folder, see DEV_PROXY_TEST_RELEASE_URL) goes to the
+# real curl with all arguments. Every other URL, and every URL when DP_OFFLINE
+# is set, fails like an unreachable host (exit 7).
 # Output goes to stdout, or to the file given with -o/--output.
 
 # Every call is logged in $DP_TMP/shim-calls.log (see dp_shim_calls), with the
@@ -26,7 +26,14 @@ fi
 
 out=
 body=
+n_file=0
+n_other=0
 while [ $# -gt 0 ]; do
+	# Count the URL-like arguments (a value of -o is skipped below).
+	case "$1" in
+	file://*) n_file=$((n_file + 1)) ;;
+	*://*) n_other=$((n_other + 1)) ;;
+	esac
 	case "$1" in
 	-o | --output)
 		out=$2
@@ -38,12 +45,13 @@ while [ $# -gt 0 ]; do
 	*hub.docker.com*dontfreakout/dev-proxy/tags*)
 		body=tags
 		;;
-	file://*)
-		body=file
-		;;
 	esac
 	shift
 done
+# The real curl gets the call only when every URL is a file:// URL.
+if [ "$n_file" -gt 0 ] && [ "$n_other" -eq 0 ]; then
+	body=file
+fi
 
 case "$body" in
 master | file) _log "$body" ;;

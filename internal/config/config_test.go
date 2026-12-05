@@ -132,6 +132,23 @@ func TestImportHostPortsWhenNoEnv(t *testing.T) {
 	}
 }
 
+// An empty HTTP_PORT= or HTTPS_PORT= counts as missing, as bash did.
+func TestImportEmptyPortVariablesCountAsMissing(t *testing.T) {
+	hp := []string{"8080", "8443"}
+	got := FromContainer(engine.Container{Env: map[string]string{"HTTP_PORT": "", "HTTPS_PORT": ""}, HostPorts: hp}, dockerEp, nil)
+	if got.HTTPPort != 8080 || got.HTTPSPort != 8443 {
+		t.Errorf("both empty: %+v", got)
+	}
+	got = FromContainer(engine.Container{Env: map[string]string{"HTTP_PORT": "", "HTTPS_PORT": "9443"}, HostPorts: hp}, dockerEp, nil)
+	if got.HTTPPort != 0 || got.HTTPSPort != 9443 {
+		t.Errorf("HTTP_PORT empty, HTTPS_PORT set: %+v", got)
+	}
+	got = FromContainer(engine.Container{Env: map[string]string{"HTTP_PORT": "", "HTTPS_PORT": ""}}, dockerEp, nil)
+	if got.HTTPPort != 0 || got.HTTPSPort != 0 {
+		t.Errorf("both empty, no host ports: %+v", got)
+	}
+}
+
 func TestImportPinsRootfulPodmanOnlyWithRootless(t *testing.T) {
 	c := engine.Container{}
 	got := FromContainer(c, rootfulEp, []engine.Endpoint{rootlessEp, rootfulEp})

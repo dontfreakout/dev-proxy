@@ -427,6 +427,13 @@ dp_proxy_up() {
 	dp_wait_proxy
 }
 
+# Fails when the test container exists (a run that must bind nothing created it).
+dp_assert_no_container() { # <what>
+	if "$DP_ENGINE" inspect "$DP_CONTAINER" >/dev/null 2>&1; then
+		fail "the container $DP_CONTAINER exists after: $1"
+	fi
+}
+
 # Waits until the proxy answers on https://localhost and docker-gen receives
 # engine events (then a new app gets routed).
 dp_wait_proxy() {

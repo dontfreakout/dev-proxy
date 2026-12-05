@@ -87,8 +87,15 @@ dp_sandbox_run() {
 # its mode.
 # Uses Python's pty module; falls back to script(1) from util-linux where
 # python3 is not installed. Both run the command through bash -c.
+# The run is limited to DP_TTY_TIMEOUT seconds (default 120) when timeout (or
+# gtimeout) exists: an unexpected question cannot block the suite. On a
+# timeout the exit code is 124.
 dp_sandbox_run_tty() {
-	local command tty_tool input=/dev/null
+	local command tty_tool input=/dev/null limit_tool
+	local -a limit=()
+	if limit_tool=$(type -P timeout) || limit_tool=$(type -P gtimeout); then
+		limit=("$limit_tool" "${DP_TTY_TIMEOUT:-120}")
+	fi
 	command=$(printf '%q ' "$@")
 	if [ -n "${DP_TTY_INPUT-}" ]; then
 		input=$DP_TMP/tty-input
@@ -99,10 +106,10 @@ dp_sandbox_run_tty() {
 	# -it" the container's terminal echoes it as "^@" into the output. A BSD
 	# script(1) (macOS) has no -qec, so only util-linux script is a fallback.
 	if tty_tool=$(type -P python3); then
-		dp_sandbox_run "$tty_tool" -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
+		dp_sandbox_run ${limit[@]+"${limit[@]}"} "$tty_tool" -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
 			"$DP_TMP/bin/bash" -c "$command" <"$input"
 	elif tty_tool=$(type -P script) && "$tty_tool" --version 2>/dev/null | grep -q util-linux; then
-		dp_sandbox_run "$tty_tool" -qec "$command" /dev/null <"$input"
+		dp_sandbox_run ${limit[@]+"${limit[@]}"} "$tty_tool" -qec "$command" /dev/null <"$input"
 	else
 		fail "a run with a terminal needs python3 or script (util-linux)"
 	fi

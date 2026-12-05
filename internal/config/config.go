@@ -98,7 +98,7 @@ func Save(path string, f File) error {
 // FromContainer builds the file for an existing container (import).
 //
 // Ports: HTTP_PORT and HTTPS_PORT from the container environment ("080" is
-// 80). Only when both variables are missing, the host ports: HostPorts is
+// 80). Only when both variables are missing or empty, the host ports: HostPorts is
 // sorted by container port and has no container port numbers, so it is used
 // only when it holds exactly two valid ports; the first (lower container
 // port) is HTTP, the second HTTPS. Every other case leaves the port 0 and
@@ -110,9 +110,8 @@ func FromContainer(c engine.Container, ep engine.Endpoint, all []engine.Endpoint
 	f := File{Engine: string(ep.Kind)}
 	f.HTTPPort = parsePort(c.Env["HTTP_PORT"])
 	f.HTTPSPort = parsePort(c.Env["HTTPS_PORT"])
-	_, hasHTTP := c.Env["HTTP_PORT"]
-	_, hasHTTPS := c.Env["HTTPS_PORT"]
-	if !hasHTTP && !hasHTTPS && len(c.HostPorts) == 2 {
+	// An empty variable counts as missing.
+	if c.Env["HTTP_PORT"] == "" && c.Env["HTTPS_PORT"] == "" && len(c.HostPorts) == 2 {
 		h, s := parsePort(c.HostPorts[0]), parsePort(c.HostPorts[1])
 		if h != 0 && s != 0 {
 			f.HTTPPort, f.HTTPSPort = h, s
