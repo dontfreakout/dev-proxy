@@ -1,7 +1,9 @@
 # shellcheck shell=bash
-# Zero vhosts: show-vhosts.sh returns an empty list without an error, the vhost
-# page works without apps, /vhosts.json is a JSON array ([] with no vhosts),
-# and nginx reloads after the last app stops.
+# Zero vhosts: "show-vhosts.sh --json" prints [] without an error,
+# "show-vhosts.sh --list" gives the 1.2.12 answer (a message, exit code 1),
+# "start-proxy.sh list" still prints its last line, the vhost page works
+# without apps, /vhosts.json is a JSON array ([] with no vhosts), and nginx
+# reloads after the last app stops.
 
 dp_setup
 
@@ -14,7 +16,9 @@ _stock_show_vhosts() { # <flag>: prints "<stdout>|<exit code>"
 	printf '%s|%s' "$out" "$status"
 }
 assert_eq "[]|0" "$(_stock_show_vhosts --json)" "show-vhosts --json with no vhosts"
-assert_eq "|0" "$(_stock_show_vhosts --list)" "show-vhosts --list with no vhosts"
+# Other launchers run --list and check this text: keep the answer of 1.2.12.
+assert_eq "No server names found in the nginx configuration.|1" "$(_stock_show_vhosts --list)" \
+	"show-vhosts --list with no vhosts (as 1.2.12)"
 
 # The proxy. Another container with VIRTUAL_HOST on the engine is also a vhost
 # of the test proxy: then only the exact "[]" checks are skipped.
@@ -49,6 +53,11 @@ printf '%s' "$curl_body" | "$DP_ENGINE" exec -i "$DP_CONTAINER" jq -e 'type == "
 
 _assert_no_vhosts "empty vhosts.json"
 assert_contains "$(dp_curl https localhost /)" "DevProxy" "page loads with no apps"
+out=$(dp_run_script new list) || fail "start-proxy.sh list failed: $out"
+assert_contains "$out" "You can see the list of vhosts at" "start-proxy.sh list prints its last line"
+if [ -z "$foreign" ]; then
+	assert_line "$out" "No server names found in the nginx configuration." "start-proxy.sh list with no vhosts"
+fi
 
 dp_start_app app app.localhost -e VIRTUAL_PORT=80
 dp_wait_route app.localhost

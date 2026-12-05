@@ -28,7 +28,7 @@ The image must keep the following:
 | `AUTOCERT=shared` | At start, and on every container change, the image creates `shared.crt` and `shared.key`, signed by the root CA, with all vhost names as SANs (plus `localhost` and IP `127.0.0.1`). Every vhost uses this certificate, even when the container sets `CERT_NAME`. |
 | Root CA files | `RootCa.pem`, `RootCa.crt` and `RootCa.key` in `/etc/nginx/certs`. Existing files are reused and never replaced: this includes roots made by older images and foreign roots (for example a company CA). The `ROOTCA` environment variable renames the files. |
 | Docker socket | `/tmp/docker.sock`, mounted read-only. Docker and Podman (rootful and rootless). |
-| `/bin/bash`, `/app/show-vhosts.sh` | `start-proxy.sh list` runs `/app/show-vhosts.sh` through `exec`. Other launchers may run `/app/show-vhosts.sh --list` without a TTY. The flags `--list` and `--json` and their output formats stay. |
+| `/bin/bash`, `/app/show-vhosts.sh` | `start-proxy.sh list` runs `/app/show-vhosts.sh` through `exec`. Other launchers may run `/app/show-vhosts.sh --list` without a TTY. The flags `--list` and `--json` and their output formats stay. With no vhosts, `--list` prints `No server names found in the nginx configuration.` on stdout and exits with code 1, as in 1.2.12; `--json` prints `[]` and exits with code 0. |
 | `LABEL version` | Old scripts read it with `inspect --format {{.Config.Labels.version}}`. |
 | Default entrypoint and command | Clients do not override them. A container restart (`unless-stopped`) works. |
 | `http(s)://localhost[:port]/` | Shows the vhost page. `/vhosts.json` is a JSON array, `[{"name": "...", "url": "..."}]`, and `[]` when there are no vhosts. |
@@ -106,7 +106,7 @@ Integration cases are in `tests/cases/`. `tests/run.sh` runs `start_and_route` o
 | Apps that start at the same moment get one shared certificate | `tests/cases/concurrent_start.sh` |
 | Only `RootCa.crt` is served under `/certs/`, no key and no fallback page, also for a foreign root with a `0644` key | `tests/cases/certs_exposure.sh` |
 | Vhost page without internet (local Tailwind) | `tests/cases/offline_page.sh` |
-| Zero vhosts: `[]`, exit codes, nginx reload after the last app stops | `tests/cases/zero_vhosts.sh` |
+| Zero vhosts: `[]`, the `--list` answer of 1.2.12, exit codes, the last line of `start-proxy.sh list`, nginx reload after the last app stops | `tests/cases/zero_vhosts.sh` |
 | Root CA reuse, 10-year roots, warnings in the log and in the script, no replacement of roots, a failed openssl step keeps the old certificate | `tests/cases/root_ca.sh` |
 | New script with a 1.2.12 image and `DEV_PROXY_IMAGE`, no Docker Hub check for a custom image | `tests/cases/new_script_old_image.sh` |
 | Upgrade path: script 1.2.9 runs `update` while `master` serves the new script | `tests/cases/update_path.sh` |

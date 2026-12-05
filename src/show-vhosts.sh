@@ -45,14 +45,16 @@ function get_domains_with_retry() {
 	fi
 }
 
-# One server name per line; nothing when there are none.
+# One server name per line. With no names (or when nginx -T fails) it prints
+# the message of 1.2.12 on stdout and returns 1: other launchers check it.
 function list_domains() {
 	local domains
 
-	domains=$(get_domains_with_retry) || return 1
-	if [ -n "$domains" ]; then
-		echo "$domains"
+	if ! domains=$(get_domains_with_retry) || [ -z "$domains" ]; then
+		echo "No server names found in the nginx configuration."
+		return 1
 	fi
+	echo "$domains"
 }
 
 function print() {
@@ -110,7 +112,7 @@ fi
 
 # print the list of server names, if it fails, try again after N seconds (dont output error on first try)
 if [ "$1" == "--list" ]; then
-	list_domains
+	list_domains || exit 1
 	exit 0
 fi
 
