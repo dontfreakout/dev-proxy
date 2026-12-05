@@ -85,7 +85,9 @@ func (p *terminalPrompter) Choose(question string, options []string, def int) (i
 func (p *terminalPrompter) Ports(question string, def Ports) (Ports, error) {
 	fmt.Fprintln(p.out, question)
 	http := p.askPort("HTTP port", def.HTTP, 0)
-	https := p.askPort("HTTPS port", def.HTTPS, http)
+	// The HTTPS default differs from the HTTP answer, so every fallback
+	// (Enter, end of input, no valid answer) gives two different ports.
+	https := p.askPort("HTTPS port", distinctPort(def.HTTPS, http), http)
 	return Ports{HTTP: http, HTTPS: https}, nil
 }
 
@@ -112,4 +114,17 @@ func (p *terminalPrompter) askPort(label string, def, other int) int {
 		}
 	}
 	return def
+}
+
+// distinctPort returns def, or when def equals other the next port from 8444
+// that differs from other (the rule of SuggestPorts, without a busy check).
+func distinctPort(def, other int) int {
+	if def != other {
+		return def
+	}
+	port := 8444
+	for port == other {
+		port++
+	}
+	return port
 }

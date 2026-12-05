@@ -303,6 +303,38 @@ func TestTerminalPrompterPorts(t *testing.T) {
 	}
 }
 
+func TestTerminalPrompterPortsNeverEqual(t *testing.T) {
+	cases := []struct {
+		name  string
+		def   Ports
+		input string
+		want  Ports
+	}{
+		{"HTTP is the suggested HTTPS port, Enter for HTTPS", Ports{80, 8443}, "8443\n\n", Ports{8443, 8444}},
+		{"HTTP is the suggested HTTPS port, EOF for HTTPS", Ports{80, 8443}, "8443\n", Ports{8443, 8444}},
+		{"the next free value skips the HTTP port", Ports{80, 8444}, "8444\n\n", Ports{8444, 8445}},
+		{"HTTPS answer equals HTTP, then a valid one", Ports{80, 443}, "9000\n9000\n9001\n", Ports{9000, 9001}},
+		{"HTTPS answer equals HTTP three times", Ports{80, 8443}, "8443\n8443\n8443\n8443\n", Ports{8443, 8444}},
+		{"HTTPS answer equals HTTP, then EOF", Ports{80, 443}, "9000\n9000\n", Ports{9000, 443}},
+		{"invalid answers for HTTPS exhaust the tries", Ports{80, 8443}, "8443\nabc\n0\n99999\n", Ports{8443, 8444}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			got, err := TerminalPrompter(strings.NewReader(c.input), &out).Ports("Ports?", c.def)
+			if err != nil || got != c.want || got.HTTP == got.HTTPS {
+				t.Errorf("got %+v %v, want %+v", got, err, c.want)
+			}
+		})
+	}
+	// The prompt shows the distinct default.
+	var out bytes.Buffer
+	_, _ = TerminalPrompter(strings.NewReader("8443\n\n"), &out).Ports("Ports?", Ports{80, 8443})
+	if !strings.Contains(out.String(), "HTTPS port (default 8444)") {
+		t.Errorf("prompt %q", out.String())
+	}
+}
+
 func TestParseUnprivAndInUse(t *testing.T) {
 	if n, err := parseUnpriv("1024\n"); err != nil || n != 1024 {
 		t.Errorf("%d %v", n, err)
