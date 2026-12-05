@@ -140,6 +140,15 @@ func Plan(o OSInfo, crt, name string, nssDBs []string, hasCertutil, hasTrust boo
 
 func nssNickname(name string) string { return "dev-proxy " + name }
 
+// nssDeleteStep removes the certificate with the nickname of name from the
+// NSS database db.
+func nssDeleteStep(db, name string) Step {
+	return Step{
+		Cmd:  []string{"certutil", "-D", "-d", "sql:" + db, "-n", nssNickname(name)},
+		Desc: "remove the old root CA from " + db, DB: db,
+	}
+}
+
 // NSSDatabases returns the NSS databases below home that exist: the shared
 // ~/.pki/nssdb (Chromium) and the Firefox profiles. A database counts when
 // its folder has a cert9.db file.

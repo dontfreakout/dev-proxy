@@ -1555,7 +1555,7 @@ func TestCertInstallMacOSSkipsByFingerprint(t *testing.T) {
 
 func TestCertInstallNSS(t *testing.T) {
 	h := newHarness(t)
-	h.writeRootCA("RootCa")
+	rootPEM := h.writeRootCA("RootCa")
 	for _, rel := range []string{".pki/nssdb", ".mozilla/firefox/a.default"} {
 		dir := filepath.Join(h.home, rel)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1572,10 +1572,10 @@ func TestCertInstallNSS(t *testing.T) {
 	if n := strings.Count(h.out.String(), "'certutil' is not installed"); n != 1 || strings.Contains(h.out.String(), "$ certutil") {
 		t.Errorf("out %q", h.out.String())
 	}
-	// With certutil: one database has the nickname already.
+	// With certutil: one database has the same root already.
 	h.cert.tools["certutil"] = true
 	done := filepath.Join(h.home, ".pki/nssdb")
-	h.cert.output["certutil -L -d sql:"+done+" -n dev-proxy RootCa"] = "dev-proxy RootCa C,,\n"
+	h.cert.output["certutil -L -d sql:"+done+" -n dev-proxy RootCa -a"] = string(rootPEM)
 	if code := h.run("cert-install"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.err.String())
 	}
@@ -1809,5 +1809,66 @@ func TestAppPinnedHostNotAnsweringFails(t *testing.T) {
 	}
 	if len(h.fake().Containers) != 0 {
 		t.Error("a container was created on another engine")
+	}
+}
+
+// An NSS database counts as done only when it holds the same certificate
+// (SHA-256 fingerprint) under the nickname. After a root renewal the old
+// root keeps the nickname: it is deleted, then the new root is added.
+func TestCertInstallNSSComparesFingerprints(t *testing.T) {
+	h := newHarness(t)
+	oldPEM := h.writeRootCA("Old")
+	newPEM := h.writeRootCA("RootCa")
+	dbs := map[string]string{}
+	for _, rel := range []string{".pki/nssdb", ".mozilla/firefox/a.same", ".mozilla/firefox/b.renewed", ".mozilla/firefox/c.empty"} {
+		dir := filepath.Join(h.home, rel)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cert9.db"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dbs[filepath.Base(rel)] = dir
+	}
+	crt := filepath.Join(h.certsDir(), "RootCa.crt")
+	list := func(db string) string { return "certutil -L -d sql:" + db + " -n dev-proxy RootCa -a" }
+	add := func(db string) string {
+		return "certutil -A -n dev-proxy RootCa -t C,, -i " + crt + " -d sql:" + db
+	}
+	del := func(db string) string { return "certutil -D -d sql:" + db + " -n dev-proxy RootCa" }
+
+	h.cert = newFakeCert(certinstall.OSInfo{GOOS: "linux", ID: "debian"})
+	h.cert.tools["certutil"] = true
+	// The system store has the root: only the NSS steps are left.
+	h.cert.files["/usr/local/share/ca-certificates/dev-proxy-RootCa.crt"] = newPEM
+	h.cert.output[list(dbs["nssdb"])] = string(newPEM)     // the same root: skipped
+	h.cert.output[list(dbs["a.same"])] = string(newPEM)    // the same root: skipped
+	h.cert.output[list(dbs["b.renewed"])] = string(oldPEM) // an old root under the nickname
+	// c.empty: certutil -L fails (no certificate with the nickname): added.
+
+	if code := h.run("cert-install", "--dry-run"); code != 0 {
+		t.Fatalf("dry run: exit %d: %s", code, h.err.String())
+	}
+	out := h.out.String()
+	for _, want := range []string{
+		"$ certutil -D -d sql:" + dbs["b.renewed"] + " -n 'dev-proxy RootCa'\n$ certutil -A -n 'dev-proxy RootCa' -t C,, -i " + crt + " -d sql:" + dbs["b.renewed"],
+		"$ certutil -A -n 'dev-proxy RootCa' -t C,, -i " + crt + " -d sql:" + dbs["c.empty"],
+		"The root CA is already in the NSS database " + dbs["nssdb"],
+		"The root CA is already in the NSS database " + dbs["a.same"],
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry run: out %q does not contain %q", out, want)
+		}
+	}
+	if len(h.cert.ran) != 0 {
+		t.Errorf("dry run ran %v", h.cert.ran)
+	}
+
+	if code := h.run("cert-install"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	want := []string{del(dbs["b.renewed"]), add(dbs["b.renewed"]), add(dbs["c.empty"])}
+	if !reflect.DeepEqual(h.cert.ran, want) {
+		t.Errorf("ran %q\nwant %q", h.cert.ran, want)
 	}
 }

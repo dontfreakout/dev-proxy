@@ -2,6 +2,9 @@ package certinstall
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -117,10 +120,19 @@ func Install(sys System, crt, name string, nssDBs []string, dryRun bool, out io.
 	var todo []Step
 	systemDone := sys.systemInstalled(crt, name, data, fp)
 	for _, s := range steps {
-		switch {
-		case s.DB == "" && systemDone:
-		case s.DB != "" && sys.nssInstalled(s.DB, name):
+		if s.DB == "" {
+			if !systemDone {
+				todo = append(todo, s)
+			}
+			continue
+		}
+		switch sys.nssState(s.DB, name, fp) {
+		case nssSame:
 			fmt.Fprintf(out, "The root CA is already in the NSS database %s. Skipped.\n", s.DB)
+		case nssOther:
+			// An older root (for example before a renewal) has the
+			// nickname: remove it first, else the new root is not added.
+			todo = append(todo, nssDeleteStep(s.DB, name), s)
 		default:
 			todo = append(todo, s)
 		}
@@ -161,7 +173,30 @@ func (s System) systemInstalled(crt, name string, data []byte, fp string) bool {
 	return err == nil && bytes.Equal(have, data)
 }
 
-func (s System) nssInstalled(db, name string) bool {
-	_, err := s.Output([]string{"certutil", "-L", "-d", "sql:" + db, "-n", nssNickname(name)})
-	return err == nil
+// What an NSS database holds under the nickname of the root CA.
+const (
+	nssNone  = iota // no certificate
+	nssSame         // the certificate with the fingerprint fp
+	nssOther        // another certificate
+)
+
+// nssState reads the certificates under the nickname of name in db
+// ("certutil -L -a" prints each one as PEM) and compares their SHA-256
+// fingerprints with fp.
+func (s System) nssState(db, name, fp string) int {
+	o, err := s.Output([]string{"certutil", "-L", "-d", "sql:" + db, "-n", nssNickname(name), "-a"})
+	if err != nil {
+		return nssNone
+	}
+	for {
+		var block *pem.Block
+		block, o = pem.Decode(o)
+		if block == nil {
+			return nssOther
+		}
+		sum := sha256.Sum256(block.Bytes)
+		if block.Type == "CERTIFICATE" && strings.ToUpper(hex.EncodeToString(sum[:])) == fp {
+			return nssSame
+		}
+	}
 }
