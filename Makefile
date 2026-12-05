@@ -10,7 +10,7 @@ SHELLCHECK ?=
 LINT_FILES := start-proxy.sh $(wildcard src/*.sh src/build/*.sh ci/*.sh) $(shell find tests -name '*.sh' -not -path 'tests/fixtures/*' | sort)
 
 .DEFAULT_GOAL := help
-.PHONY: help build lint test-unit test diff-test launcher test-go release-checksums
+.PHONY: help build lint test-unit test diff-test launcher test-go release-binaries release-checksums
 
 # Go targets: let Go download the toolchain that go.mod names.
 export GOTOOLCHAIN ?= auto
@@ -38,17 +38,20 @@ endif
 launcher: ## Build the Go launcher build/dev-proxy for this host
 	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/dontfreakout/dev-proxy/internal/buildinfo.Version=$(VERSION)" -o build/dev-proxy ./cmd/dev-proxy
 
-release-checksums: ## Build the four release binaries in build/release and write their SHA-256 into BOOTSTRAP (default start-proxy.sh)
+release-binaries: ## Build the four release binaries into build/release (the version of BOOTSTRAP, the exact toolchain of go.mod)
 	@set -e; \
 	toolchain="$(RELEASE_TOOLCHAIN)"; \
-	[ -n "$$toolchain" ] || { echo "release-checksums: no toolchain line in go.mod" >&2; exit 1; }; \
-	[ -n "$(VERSION)" ] || { echo "release-checksums: no version in $(BOOTSTRAP)" >&2; exit 1; }; \
+	[ -n "$$toolchain" ] || { echo "release-binaries: no toolchain line in go.mod" >&2; exit 1; }; \
+	[ -n "$(VERSION)" ] || { echo "release-binaries: no version in $(BOOTSTRAP)" >&2; exit 1; }; \
 	mkdir -p build/release; \
 	for p in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do \
 		os=$${p%_*}; arch=$${p#*_}; \
 		echo "build $$os/$$arch with $$toolchain"; \
 		GOTOOLCHAIN=$$toolchain GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(RELEASE_LDFLAGS)" -o build/release/dev-proxy-$$os-$$arch ./cmd/dev-proxy; \
-	done; \
+	done
+
+release-checksums: release-binaries ## Build the release binaries and write their SHA-256 into BOOTSTRAP (default start-proxy.sh)
+	@set -e; \
 	sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$$1"; else shasum -a 256 "$$1"; fi | cut -d ' ' -f 1; }; \
 	for p in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do \
 		echo "$$p $$(sum build/release/dev-proxy-$${p%_*}-$${p#*_})"; \

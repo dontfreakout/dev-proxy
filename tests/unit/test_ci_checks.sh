@@ -560,3 +560,108 @@ test_write_checksums_rejects_missing_version() {
 	"$WRITE_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/sums" >/dev/null 2>&1 || status=$?
 	assert_eq 1 "$status" "exit code"
 }
+
+CHECK_SUMS=$DP_REPO/ci/check-checksums.sh
+CHANGELOG_NOTES=$DP_REPO/ci/changelog-notes.sh
+
+# Makes four fake binaries in $UNIT_TMP/bins and a bootstrap in $T/start-proxy.sh
+# with their sums. The sum of the file $1 (an asset suffix such as darwin-arm64)
+# is replaced by zeros when $1 is not empty.
+_mk_bins() { # [asset suffix to falsify]
+	local p sum lines=
+	mkdir -p "$UNIT_TMP/bins"
+	for p in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+		echo "binary $p" >"$UNIT_TMP/bins/dev-proxy-$p"
+		if command -v sha256sum >/dev/null 2>&1; then
+			sum=$(sha256sum "$UNIT_TMP/bins/dev-proxy-$p" | cut -d ' ' -f 1)
+		else
+			sum=$(shasum -a 256 "$UNIT_TMP/bins/dev-proxy-$p" | cut -d ' ' -f 1)
+		fi
+		[ "$p" != "${1-}" ] || sum=$_ZERO
+		lines="$lines${lines:+
+}SHA256_${p%-*}_${p#*-}=$sum"
+	done
+	_mk_bootstrap 1.4.0-dev.1 "$lines"
+}
+
+test_check_checksums_accepts_matching_binaries() {
+	local T out
+	_mk_bins
+	out=$("$CHECK_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/bins")
+	assert_contains "$out" "check-checksums: ok" "message"
+}
+
+test_check_checksums_names_the_mismatch() {
+	local T status=0 out
+	_mk_bins darwin-arm64
+	out=$("$CHECK_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/bins" 2>&1) || status=$?
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "MISMATCH darwin_arm64" "names the platform"
+	assert_contains "$out" "$_ZERO" "shows the expected sum"
+	case "$out" in
+	*"MISMATCH linux_amd64"*) fail "a matching platform is reported as a mismatch" ;;
+	esac
+}
+
+test_check_checksums_fails_for_placeholder_sums() {
+	local T status=0 out
+	_mk_bootstrap 1.4.0-dev.1 "$_GOOD_SUMS"
+	_mk_bins linux-amd64
+	_mk_bootstrap 1.4.0-dev.1 "$_GOOD_SUMS"
+	out=$("$CHECK_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/bins" 2>&1) || status=$?
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "make release-checksums" "hint"
+}
+
+test_check_checksums_fails_for_a_missing_binary() {
+	local T status=0 out
+	_mk_bins
+	rm "$UNIT_TMP/bins/dev-proxy-linux-arm64"
+	out=$("$CHECK_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/bins" 2>&1) || status=$?
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "dev-proxy-linux-arm64" "names the file"
+}
+
+test_check_checksums_fails_for_a_bad_bootstrap() {
+	local T status=0
+	_mk_bins
+	printf '#!/usr/bin/env bash\nVERSION=1.3.0\nNETWORK_NAME=a\n' >"$T/start-proxy.sh"
+	"$CHECK_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/bins" >/dev/null 2>&1 || status=$?
+	assert_eq 1 "$status" "exit code"
+	status=0
+	"$CHECK_SUMS" "$T/start-proxy.sh" >/dev/null 2>&1 || status=$?
+	assert_eq 1 "$status" "exit code without a folder"
+}
+
+_mk_changelog() {
+	printf '# Changelog\n\n## 1.4.0\nStable.\n\n### Fixes\n- a\n\n\n## 1.4.0-dev.2\nSecond.\n## 1.4.0-dev.1\nFirst.\n\n- one\n' >"$UNIT_TMP/CHANGELOG.md"
+}
+
+test_changelog_notes_extracts_one_section() {
+	_mk_changelog
+	assert_eq "Stable.
+
+### Fixes
+- a" "$("$CHANGELOG_NOTES" 1.4.0 "$UNIT_TMP/CHANGELOG.md")" "stable section"
+	assert_eq "Second." "$("$CHANGELOG_NOTES" 1.4.0-dev.2 "$UNIT_TMP/CHANGELOG.md")" "section without blank lines"
+	assert_eq "First.
+
+- one" "$("$CHANGELOG_NOTES" 1.4.0-dev.1 "$UNIT_TMP/CHANGELOG.md")" "last section"
+}
+
+test_changelog_notes_fails_without_a_section() {
+	local status=0 out
+	_mk_changelog
+	out=$("$CHANGELOG_NOTES" 1.4 "$UNIT_TMP/CHANGELOG.md" 2>&1) || status=$?
+	assert_eq 1 "$status" "exit code for a prefix of a version"
+	assert_contains "$out" "no section" "message"
+	status=0
+	printf '## 2.0.0\n\n## 2.0.1\nx\n' >"$UNIT_TMP/empty.md"
+	"$CHANGELOG_NOTES" 2.0.0 "$UNIT_TMP/empty.md" >/dev/null 2>&1 || status=$?
+	assert_eq 1 "$status" "exit code for an empty section"
+}
+
+test_changelog_notes_of_the_real_changelog() {
+	"$CHANGELOG_NOTES" 1.3.0-dev.2 >/dev/null
+	assert_eq 0 $? "exit code"
+}
