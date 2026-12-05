@@ -3,6 +3,11 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,7 +15,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/dontfreakout/dev-proxy/internal/buildinfo"
@@ -18,6 +27,7 @@ import (
 	"github.com/dontfreakout/dev-proxy/internal/engine"
 	"github.com/dontfreakout/dev-proxy/internal/engine/enginetest"
 	"github.com/dontfreakout/dev-proxy/internal/setup"
+	"github.com/dontfreakout/dev-proxy/internal/update"
 )
 
 var (
@@ -42,6 +52,20 @@ type harness struct {
 	interactive bool // stdin and stdout are terminals
 	prompt      *fakePrompt
 	beforeUpd   func(ctx context.Context, args []string) (int, bool)
+	// selfUpdate wires the real self-update step into "update", with the
+	// fake hand-over below.
+	selfUpdate  bool
+	handovers   []handoverCall
+	handoverErr error
+
+	mu   sync.Mutex
+	hits []string // paths asked from the release server
+}
+
+type handoverCall struct {
+	script string
+	args   []string
+	env    []string
 }
 
 func newHarness(t *testing.T, eps ...engine.Endpoint) *harness {
@@ -100,11 +124,29 @@ func (h *harness) run(args ...string) int {
 		},
 		SuggestPorts: func(engine.Endpoint) setup.Ports { return setup.Ports{HTTP: 8081, HTTPS: 8444} },
 		BeforeUpdate: h.beforeUpd,
+		Environ:      h.environ,
+		Handover: func(script string, args, env []string) error {
+			h.handovers = append(h.handovers, handoverCall{script, args, env})
+			return h.handoverErr
+		},
 	}
 	if h.prompt != nil {
 		env.Prompt = h.prompt
 	}
+	if h.selfUpdate {
+		env.BeforeUpdate = selfUpdateFirst(env)
+	}
 	return Run(context.Background(), args, env)
+}
+
+// environ is the process environment of the test run: h.env as K=V.
+func (h *harness) environ() []string {
+	var out []string
+	for k, v := range h.env {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // certsGuard is the fake engine with the check of controller note 7: a
@@ -844,5 +886,303 @@ func TestAppUpdateNotesSkipImageForCustomImage(t *testing.T) {
 	h.run("list", "-c", "dp-unit-proxy", "-n", "dp_unit_net")
 	if !strings.Contains(h.out.String(), "Script is out of date.") || strings.Contains(h.out.String(), "newer dev-proxy") {
 		t.Errorf("output %q", h.out.String())
+	}
+}
+
+// setVersion makes v the version of the running launcher for this test.
+func setVersion(t *testing.T, v string) {
+	t.Helper()
+	old := buildinfo.Version
+	buildinfo.Version = v
+	t.Cleanup(func() { buildinfo.Version = old })
+}
+
+const oldScriptBody = "#!/bin/bash\nVERSION=\"1.4.0\"\n"
+
+// scriptFile makes the user's script file (DEV_PROXY_SCRIPT, as the
+// bootstrap sets it) and returns its path.
+func (h *harness) scriptFile() string {
+	h.t.Helper()
+	p := filepath.Join(h.home, "bin", "start-proxy.sh")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(oldScriptBody), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	h.env["DEV_PROXY_SCRIPT"] = p
+	return p
+}
+
+func (h *harness) requests() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.hits...)
+}
+
+func (h *harness) cachedBinary(v string) string {
+	return filepath.Join(h.home, "data", "dev-proxy", "bin", "dev-proxy-"+v+"-"+runtime.GOOS+"-"+runtime.GOARCH)
+}
+
+// serveRelease serves master's bootstrap of version v and the release
+// binary of this platform (a shell script that answers --version), signed
+// with a new key that is the only trusted key. It returns the bootstrap.
+func (h *harness) serveRelease(v string) string {
+	t := h.t
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustOnly(t, pub)
+	bin := []byte("#!/bin/sh\necho \"dev-proxy version " + v + "\"\n")
+	sum := sha256.Sum256(bin)
+	var lines []string
+	for _, p := range update.Platforms {
+		s := strings.Repeat("0", 64)
+		if p == runtime.GOOS+"_"+runtime.GOARCH {
+			s = hex.EncodeToString(sum[:])
+		}
+		lines = append(lines, "SHA256_"+p+"="+s)
+	}
+	boot := "#!/usr/bin/env bash\nVERSION=\"" + v + "\"\n" + strings.Join(lines, "\n") + "\nexit 0\n"
+	asset := "/v" + v + "/dev-proxy-" + runtime.GOOS + "-" + runtime.GOARCH
+	files := map[string][]byte{
+		"/master/start-proxy.sh": []byte(boot),
+		asset:                    bin,
+		asset + ".sig":           []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, bin)) + "\n"),
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		h.hits = append(h.hits, r.URL.Path)
+		h.mu.Unlock()
+		b, ok := files[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	delete(h.env, "DEV_PROXY_TEST_OFFLINE")
+	h.env["DEV_PROXY_TEST_SCRIPT_URL"] = srv.URL + "/master/start-proxy.sh"
+	h.env["DEV_PROXY_TEST_RELEASE_URL"] = srv.URL
+	h.env["XDG_DATA_HOME"] = filepath.Join(h.home, "data")
+	return boot
+}
+
+func trustOnly(t *testing.T, keys ...ed25519.PublicKey) {
+	old := update.PublicKeys
+	update.PublicKeys = keys
+	t.Cleanup(func() { update.PublicKeys = old })
+}
+
+func (h *harness) assertScript(path, want string) {
+	h.t.Helper()
+	if b, err := os.ReadFile(path); err != nil || string(b) != want {
+		h.t.Errorf("script %q %v, want %q", b, err, want)
+	}
+}
+
+// Without a script file (DEV_PROXY_SCRIPT empty, or a folder) the launcher
+// cannot update itself: a message, no download, no hand-over, and the
+// container update goes on.
+func TestUpdateWithoutScriptFile(t *testing.T) {
+	for _, script := range []string{"", t.TempDir()} {
+		h := newHarness(t)
+		h.selfUpdate = true
+		setVersion(t, "1.4.0")
+		h.serveRelease("1.5.0")
+		h.env["DEV_PROXY_SCRIPT"] = script
+		if code := h.run("update", "-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 0 {
+			t.Fatalf("%q: exit %d; stderr %q", script, code, h.err.String())
+		}
+		if want := "Could not update the script: " + script + " is not a file.\n"; !strings.HasPrefix(h.err.String(), want) {
+			t.Errorf("%q: stderr %q, want prefix %q", script, h.err.String(), want)
+		}
+		if len(h.handovers) != 0 {
+			t.Errorf("%q: hand-over %+v", script, h.handovers)
+		}
+		if got := h.requests(); len(got) != 0 {
+			t.Errorf("%q: requests %q", script, got)
+		}
+		if !slices.Contains(h.fake().Recorded(), "create dp-unit-proxy") ||
+			h.fake().Containers["dp-unit-proxy"].State != "running" {
+			t.Errorf("%q: container not recreated: %q", script, h.fake().Recorded())
+		}
+	}
+}
+
+// A failed self-update never stops "update" (as in bash): the old script
+// stays, and this version updates the container.
+func TestUpdateFailedSelfUpdateContinues(t *testing.T) {
+	h := newHarness(t) // offline: the master download fails
+	h.selfUpdate = true
+	setVersion(t, "1.4.0")
+	script := h.scriptFile()
+	if code := h.run("update", "-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+	if !strings.Contains(h.err.String(), "Could not update the script: kept version 1.4.0.\n") {
+		t.Errorf("stderr %q", h.err.String())
+	}
+	h.assertScript(script, oldScriptBody)
+	if len(h.handovers) != 0 {
+		t.Errorf("hand-over %+v", h.handovers)
+	}
+	if h.fake().Containers["dp-unit-proxy"].State != "running" {
+		t.Errorf("container not recreated: %q", h.fake().Recorded())
+	}
+
+	// A newer release that no trusted key signed.
+	h = newHarness(t)
+	h.selfUpdate = true
+	script = h.scriptFile()
+	h.serveRelease("1.5.0")
+	other, _, _ := ed25519.GenerateKey(rand.Reader)
+	trustOnly(t, other)
+	if code := h.run("update", "-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 0 {
+		t.Fatalf("bad signature: exit %d; stderr %q", code, h.err.String())
+	}
+	if !strings.Contains(h.err.String(), "Could not update the script: kept version 1.4.0.\n") || len(h.handovers) != 0 {
+		t.Errorf("bad signature: stderr %q, hand-overs %+v", h.err.String(), h.handovers)
+	}
+	h.assertScript(script, oldScriptBody)
+	if _, err := os.Stat(h.cachedBinary("1.5.0")); err == nil {
+		t.Error("bad signature: the binary was cached")
+	}
+	if h.fake().Containers["dp-unit-proxy"].State != "running" {
+		t.Errorf("bad signature: container not recreated: %q", h.fake().Recorded())
+	}
+}
+
+// After a newer version is installed, the new script takes over with the
+// original arguments and DEV_PROXY_HANDOVER=1; this version does nothing
+// more.
+func TestUpdateHandsOverAfterInstall(t *testing.T) {
+	h := newHarness(t)
+	h.selfUpdate = true
+	setVersion(t, "1.4.0")
+	script := h.scriptFile()
+	boot := h.serveRelease("1.5.0")
+	args := []string{"-c", "dp-unit-proxy", "update", "--network=dp_unit_net", "-s9443", "--"}
+	if code := h.run(args...); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+	if len(h.handovers) != 1 {
+		t.Fatalf("hand-overs %+v; stderr %q", h.handovers, h.err.String())
+	}
+	call := h.handovers[0]
+	if call.script != script || !reflect.DeepEqual(call.args, args) {
+		t.Errorf("hand-over %q %q, want %q %q", call.script, call.args, script, args)
+	}
+	n := 0
+	for _, kv := range call.env {
+		if strings.HasPrefix(kv, "DEV_PROXY_HANDOVER=") {
+			n++
+			if kv != "DEV_PROXY_HANDOVER=1" {
+				t.Errorf("env %q", kv)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("DEV_PROXY_HANDOVER %d times in %q", n, call.env)
+	}
+	for _, kv := range h.environ() {
+		if !slices.Contains(call.env, kv) {
+			t.Errorf("env lost %q", kv)
+		}
+	}
+	if got := h.fake().Recorded(); len(got) != 0 {
+		t.Errorf("the old version used the engine: %q", got)
+	}
+	if !strings.Contains(h.out.String(), "Script updated to version 1.5.0\n") {
+		t.Errorf("stdout %q", h.out.String())
+	}
+	h.assertScript(script, boot)
+	if _, err := os.Stat(h.cachedBinary("1.5.0")); err != nil {
+		t.Error(err)
+	}
+}
+
+// A hand-over that cannot start (no bash) leaves the new files, and this
+// version updates the container.
+func TestUpdateHandoverFailureContinues(t *testing.T) {
+	h := newHarness(t)
+	h.selfUpdate = true
+	setVersion(t, "1.4.0")
+	h.scriptFile()
+	h.serveRelease("1.5.0")
+	h.handoverErr = errors.New("no such file or directory")
+	if code := h.run("update", "-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+	if len(h.handovers) != 1 || !strings.Contains(h.err.String(), "no such file or directory") {
+		t.Errorf("hand-overs %+v, stderr %q", h.handovers, h.err.String())
+	}
+	if h.fake().Containers["dp-unit-proxy"].State != "running" {
+		t.Errorf("container not recreated: %q", h.fake().Recorded())
+	}
+}
+
+// In a hand-over run the new script is already in place: no second
+// download.
+func TestUpdateWithHandoverEnvSkipsSelfUpdate(t *testing.T) {
+	h := newHarness(t)
+	h.selfUpdate = true
+	setVersion(t, "1.4.0")
+	script := h.scriptFile()
+	h.serveRelease("1.5.0")
+	h.env["DEV_PROXY_HANDOVER"] = "1"
+	if code := h.run("update", "-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+	if got := h.requests(); len(got) != 0 {
+		t.Errorf("requests %q", got)
+	}
+	if len(h.handovers) != 0 || strings.Contains(h.out.String()+h.err.String(), "Script") {
+		t.Errorf("hand-overs %+v; stdout %q; stderr %q", h.handovers, h.out.String(), h.err.String())
+	}
+	h.assertScript(script, oldScriptBody)
+	if h.fake().Containers["dp-unit-proxy"].State != "running" {
+		t.Errorf("container not recreated: %q", h.fake().Recorded())
+	}
+}
+
+// "self-update" updates the launcher only: exit 0 when updated or current,
+// 1 on a failure. It never uses the engine and never hands over.
+func TestAppSelfUpdateCommand(t *testing.T) {
+	h := newHarness(t)
+	setVersion(t, "1.4.0")
+	script := h.scriptFile()
+	boot := h.serveRelease("1.5.0")
+	if code := h.run("self-update"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+	if h.out.String() != "Script updated to version 1.5.0\n" || h.err.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q", h.out.String(), h.err.String())
+	}
+	h.assertScript(script, boot)
+
+	setVersion(t, "1.5.0")
+	if code := h.run("self-update"); code != 0 || h.out.String() != "Script is up to date (version 1.5.0).\n" {
+		t.Errorf("current: exit %d, stdout %q", code, h.out.String())
+	}
+
+	setVersion(t, "1.4.0")
+	h.env["DEV_PROXY_TEST_OFFLINE"] = "1"
+	if code := h.run("self-update"); code != 1 || !strings.Contains(h.err.String(), "Could not update the script: kept version 1.4.0.") {
+		t.Errorf("offline: exit %d, stderr %q", code, h.err.String())
+	}
+	h.env["DEV_PROXY_SCRIPT"] = ""
+	if code := h.run("self-update"); code != 1 || h.err.String() != "Could not update the script:  is not a file.\n" {
+		t.Errorf("no script: exit %d, stderr %q", code, h.err.String())
+	}
+
+	if len(h.handovers) != 0 {
+		t.Errorf("hand-overs %+v", h.handovers)
+	}
+	if got := h.fake().Recorded(); len(got) != 0 {
+		t.Errorf("engine used: %q", got)
 	}
 }

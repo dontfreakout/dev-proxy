@@ -60,6 +60,13 @@ type Env struct {
 	// hand-over to a newer version. done ends the run with code. nil: the
 	// update goes on with the container at once.
 	BeforeUpdate func(ctx context.Context, args []string) (code int, done bool)
+	// Environ returns the environment that the hand-over passes on.
+	// nil: os.Environ.
+	Environ func() []string
+	// Handover replaces the process with the newer launcher after a
+	// self-update in "update" (update.Handover). It returns only on a
+	// failure. nil: update.Handover.
+	Handover func(script string, args, env []string) error
 }
 
 // OSEnv returns the Env of the real system.
@@ -69,7 +76,7 @@ func OSEnv() Env {
 	if script == "" {
 		script = os.Args[0]
 	}
-	return Env{
+	env := Env{
 		Getenv:      os.Getenv,
 		Stdin:       os.Stdin,
 		Stdout:      os.Stdout,
@@ -87,7 +94,11 @@ func OSEnv() Env {
 		SuggestPorts: func(ep engine.Endpoint) setup.Ports {
 			return setup.SuggestPorts(ep, runtime.GOOS, setup.OSUnprivStart, setup.OSInUse)
 		},
+		Environ:  os.Environ,
+		Handover: update.Handover,
 	}
+	env.BeforeUpdate = selfUpdateFirst(env)
+	return env
 }
 
 // Run runs the command of args (without the program name) and returns the
@@ -122,6 +133,8 @@ func Run(ctx context.Context, args []string, env Env) int {
 
 	switch inv.Command {
 	case "start", "list", "stop", "uninstall", "status":
+	case "self-update":
+		return r.selfUpdate(ctx)
 	case "update":
 		if env.BeforeUpdate != nil {
 			if code, done := env.BeforeUpdate(ctx, args); done {
@@ -452,5 +465,76 @@ func (c *connections) having(ctx context.Context, found []engine.Endpoint, name 
 func (c *connections) close() {
 	for _, cl := range c.clients {
 		_ = cl.Close()
+	}
+}
+
+// selfUpdateOptions are the self-update settings of a run: the script file
+// of DEV_PROXY_SCRIPT (never the binary itself), the binary cache, this
+// platform and version.
+func selfUpdateOptions(env Env) update.SelfUpdateOptions {
+	hooks := testhooks.FromEnv(env.Getenv)
+	data := env.Getenv("XDG_DATA_HOME")
+	if data == "" {
+		data = filepath.Join(env.Home, ".local", "share")
+	}
+	return update.SelfUpdateOptions{
+		HTTP:     update.HTTPClient(hooks),
+		Hooks:    hooks,
+		Own:      buildinfo.Version,
+		Script:   env.Getenv("DEV_PROXY_SCRIPT"),
+		CacheDir: filepath.Join(data, "dev-proxy", "bin"),
+		GOOS:     runtime.GOOS,
+		GOARCH:   runtime.GOARCH,
+		Out:      env.Stdout,
+		Err:      env.Stderr,
+	}
+}
+
+// selfUpdate is the "self-update" command: exit 0 when a newer version is
+// installed or this one is current, 1 on a failure, 130 on Ctrl-C.
+func (r *runner) selfUpdate(ctx context.Context) int {
+	_, err := update.SelfUpdate(ctx, selfUpdateOptions(r.env))
+	switch {
+	case errors.Is(err, update.ErrInterrupted):
+		return 130
+	case err != nil:
+		return 1
+	}
+	return 0
+}
+
+// selfUpdateFirst returns the BeforeUpdate step of a real run. Without
+// DEV_PROXY_HANDOVER, "update" first updates the launcher. When a newer
+// version was installed, its script takes over with the original arguments
+// (they contain "update") and DEV_PROXY_HANDOVER=1, so the new version
+// updates the container: the hand-over of the bridge (bash 1.3.0).
+// Otherwise the update goes on in this version: a failed self-update never
+// stops "update". In a hand-over run the script is new already.
+func selfUpdateFirst(env Env) func(ctx context.Context, args []string) (int, bool) {
+	return func(ctx context.Context, args []string) (int, bool) {
+		if env.Getenv(update.HandoverVar) != "" {
+			return 0, false
+		}
+		o := selfUpdateOptions(env)
+		res, err := update.SelfUpdate(ctx, o)
+		if errors.Is(err, update.ErrInterrupted) {
+			return 130, true
+		}
+		if err != nil || !res.Installed {
+			return 0, false
+		}
+		environ, handover := env.Environ, env.Handover
+		if environ == nil {
+			environ = os.Environ
+		}
+		if handover == nil {
+			handover = update.Handover
+		}
+		err = handover(o.Script, args, update.HandoverEnv(environ()))
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "%s: cannot start version %s: %v\n", env.Script, res.Version, err)
+			return 0, false
+		}
+		return 0, true // only a fake hand-over returns
 	}
 }
