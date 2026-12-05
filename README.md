@@ -108,18 +108,29 @@ Use this when the script cannot download the binary (for example behind a firewa
 
 1. Open the release page of your version on GitHub: `https://github.com/dontfreakout/dev-proxy/releases`.
 2. Download `dev-proxy-<os>-<arch>` and `dev-proxy-<os>-<arch>.sig`. The `<os>` is `linux` or `darwin`. The `<arch>` is `amd64` or `arm64`.
-3. Put the binary at `~/.local/share/dev-proxy/bin/dev-proxy-<version>-<os>-<arch>` (the folder is `${XDG_DATA_HOME:-~/.local/share}/dev-proxy/bin` when `XDG_DATA_HOME` is set). The `<version>` is the `VERSION=` value of your `start-proxy.sh`.
-4. Make it executable: `chmod +x ~/.local/share/dev-proxy/bin/dev-proxy-<version>-<os>-<arch>`.
+   On macOS, download with `curl -fLO <url>`. macOS blocks a file that a browser downloaded. Else run `xattr -d com.apple.quarantine <file>`.
+3. Check the file yourself. Compare the output of `sha256sum <file>` (macOS: `shasum -a 256 <file>`) with the `SHA256_<os>_<arch>=` line of your `start-proxy.sh`. The two values must be equal.
+4. Make the folder and put the binary in it. The `<version>` is the `VERSION=` value of your `start-proxy.sh`:
+   ```sh
+   mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/dev-proxy/bin"
+   mv <file> "${XDG_DATA_HOME:-$HOME/.local/share}/dev-proxy/bin/dev-proxy-<version>-<os>-<arch>"
+   ```
+5. Make it executable: `chmod +x "${XDG_DATA_HOME:-$HOME/.local/share}/dev-proxy/bin/dev-proxy-<version>-<os>-<arch>"`.
 
-The script still checks the SHA-256 of this file, so the file must be the exact release binary.
-The `.sig` file is for `self-update` and for your own checks.
+The script runs a kept binary that exists and is executable. It does not check the file again. Therefore step 3 is your own check.
+The `.sig` file is for your own checks and for `self-update`.
 
 ### Recovery
 When `self-update` cannot work (for example the kept binary is broken), download `start-proxy.sh` again:
 ```sh
-curl -O https://raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh
+curl -fLO https://raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh
 chmod +x start-proxy.sh
 ```
+When `master` has the same version as your old script, the script would run the same kept binary. Remove the kept binaries first:
+```sh
+rm -f "${XDG_DATA_HOME:-$HOME/.local/share}"/dev-proxy/bin/dev-proxy-*
+```
+The script then downloads a new, checked binary on the next run.
 Your proxy container, the configuration file and the certificates stay as they are.
 
 ## Usage
@@ -287,8 +298,13 @@ DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:dev ./start-proxy.sh
 ```
 The script pulls this image on the first start. To switch an existing proxy, run `./start-proxy.sh uninstall` first.
 
-The `update` command always downloads the stable script from `master`. A tester who runs `update` goes back to the stable script.
-A pre-release script tells you when the matching stable release exists.
+Since version 1.4.0, a pre-release also has a GitHub pre-release with a launcher binary. To test the launcher, download the script of that version from the assets of the GitHub pre-release:
+```sh
+curl -fLO https://github.com/dontfreakout/dev-proxy/releases/download/vX.Y.Z-dev.N/start-proxy.sh
+chmod +x start-proxy.sh
+```
+The launcher never goes back to an older version. When `master` has an older script, `update` and `self-update` print `Script is up to date (version <v>).` and keep your version.
+To leave the pre-release, download `start-proxy.sh` from `master` again (see [Recovery](#recovery)).
 
 
 ## Roadmap

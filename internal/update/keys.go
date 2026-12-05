@@ -12,7 +12,9 @@ import (
 // primary key signs every release: its private key is a secret of the
 // release workflow. The backup key replaces a lost or leaked primary key:
 // its private key is kept offline by the maintainer. A binary signed by
-// either key is accepted.
+// either key is accepted. Rule: primaryKeyHex is always the key whose
+// private part is in the secret. After a recovery the old backup becomes
+// the primary key, so the constants are swapped (see CONTRIBUTING.md).
 //
 // PLACEHOLDERS: the maintainer creates the two key pairs with
 // "go run ./tools/keygen" before the first release with self-update, and

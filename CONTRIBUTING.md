@@ -77,7 +77,10 @@ A `v*` tag on such a commit runs that old workflow. It pushes the tag and `lates
 
 A pre-release goes to GHCR only (`ghcr.io/dontfreakout/dev-proxy:X.Y.Z-dev.N`). It never goes to Docker Hub and never gets `latest`. GHCR `:dev` moves only when the version is the highest of all tags.
 
-1. On `develop` (or on the matching `release/X.Y.x`), set both versions to `X.Y.Z-dev.N` (through a pull request).
+1. On `develop` (or on the matching `release/X.Y.x`), through a pull request:
+   - set both versions to `X.Y.Z-dev.N`,
+   - run `make release-checksums` (the `binaries` job fails when a sum of `start-proxy.sh` differs from the built binary),
+   - add a `## X.Y.Z-dev.N` section to `CHANGELOG.md` (the `guard` job fails without it, and the section is the release notes).
 2. Tag that commit on `develop` or on `release/X.Y.x` and push the tag:
    ```sh
    git tag vX.Y.Z-dev.N
@@ -85,6 +88,9 @@ A pre-release goes to GHCR only (`ghcr.io/dontfreakout/dev-proxy:X.Y.Z-dev.N`). 
    ```
 3. The release workflow checks the versions, the checksum lines and the tag, runs the tests, builds and signs the launcher binaries, builds amd64 and arm64 images, checks the tag policy (`ci/check-tags.sh`) and pushes to GHCR.
    It then creates a GitHub pre-release with the binaries (see "Release assets").
+
+When the `binaries` job fails at the checksum check, nothing is published yet. Delete the tag locally and on `origin`, fix the checksums through a pull request, and tag again.
+When `gh release create` fails after the images are pushed, delete the partial GitHub release, then run the `publish` job again. The image push is safe to repeat.
 
 Testers of the highest version use `DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:dev ./start-proxy.sh`.
 Testers of another line pin the tag, for example `DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:X.Y.Z-dev.N ./start-proxy.sh`.
@@ -128,9 +134,19 @@ Create a key pair with `go run ./tools/keygen`. It prints the private key (base6
 Put the private primary key in the secret, store the private backup key offline, and put both public keys in `keys.go`.
 Never commit a private key. Never print it in a CI log.
 
-Recovery rule: when the primary key is lost or leaked, put the private backup key in the secret `RELEASE_SIGNING_KEY` and release a version.
-Launchers accept it, because they hold both public keys. In the same release, replace the public key of the lost key in `keys.go` with a new one.
-Then make a new backup key and store it offline. When both keys are lost, `self-update` cannot work. Users then download `start-proxy.sh` again (see the README, "Recovery").
+Rule: `primaryKeyHex` in `keys.go` is always the key whose private part is in the secret `RELEASE_SIGNING_KEY`. `backupKeyHex` is the key that is kept offline.
+
+Recovery when the primary key is lost or leaked:
+
+1. Put the private backup key in the secret `RELEASE_SIGNING_KEY`. The old backup is now the primary key. Launchers accept it, because they hold both public keys.
+2. Make one new key pair with `go run ./tools/keygen`. Its public key replaces the lost key in `keys.go`. Its private key goes offline as the new backup.
+3. In `keys.go`, swap the constants, so that `primaryKeyHex` is the key in the secret and `backupKeyHex` is the new offline key.
+4. Release a version with the new `keys.go`, signed with the key in the secret.
+
+When the backup key leaks: make one new pair, replace the backup key in `keys.go` with its public key, store its private key offline, and release this in the next release, signed by the primary key.
+
+Launchers that have not updated still trust a leaked key. But `self-update` also needs the SHA-256 from `master` (the checksum lines of `start-proxy.sh`), so the key alone cannot install a binary.
+When both keys are lost, `self-update` cannot work. Users then download `start-proxy.sh` again (see the README, "Recovery").
 The release builds never set the test-only key `extraKeyHex`.
 
 ### Promotion rule
