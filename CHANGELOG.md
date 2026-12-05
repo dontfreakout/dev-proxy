@@ -21,16 +21,17 @@ Image:
 `start-proxy.sh`:
 - A command after the options works (`./start-proxy.sh -s 8443 stop` started the proxy instead of stopping it)
 - `--network` and `--container` take a value
-- No GNU `getopt` needed: the script works with the bash 3.2 and BSD tools of macOS. The forms `-sV` and `--secure=V` work.
+- No GNU `getopt` needed: the script works with the bash 3.2 and BSD tools of macOS. The forms `-sV` and `--secure=V` work. A lone `--` is accepted, as before.
 - Rootful Podman gets ports 80 and 443
 - The Docker default HTTP port is 80 (was `080`)
 - The certs folder is created on the first start
 - No silent exit on the first start (when no container exists)
 - `uninstall` no longer creates the network first
+- `stop` (also in `uninstall` and `update`) shows the error of the engine when the container cannot be stopped, and exits with the engine's exit code. Before, it exited without a message.
 - `list` works without a TTY and with zero vhosts
 - Help text has colors only on a terminal (no literal `\033[1m`)
 - An unknown command word still starts the proxy, now with a warning
-- Update checks no longer ping google.com and no longer run at random. They print a note and never pull an image.
+- Update checks no longer ping google.com and no longer run at random. They print a note and never pull an image. Each request waits at most 1 second for a connection. When the script request fails (offline), the Docker Hub request is skipped.
 - Images are pulled only on the first start and on `update`
 - Self-update accepts only a valid stable script (checked with `bash -n` and its first `VERSION=` line) and replaces the file atomically. A pre-release script is told about the matching stable release.
 - Docker Hub tags are read with `page_size=100`. Pre-release tags are ignored.

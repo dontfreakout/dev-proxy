@@ -107,11 +107,13 @@ _newest_stable_tag() {
 	}
 }
 
-# Prints a note when master has a newer script. Silent when the request fails.
+# Prints a note when master has a newer script. Silent when the request
+# fails, and then returns 1 (offline).
 _check_script_version() {
-	local remote base=${VERSION%%-*} older=
+	local body remote base=${VERSION%%-*} older=
+	body=$(curl -fs --connect-timeout 1 --max-time 3 "$SCRIPT_URL" 2>/dev/null) || return 1
+	remote=$(printf '%s\n' "$body" | _script_version)
 	# X.Y.Z-dev.N is older than the stable X.Y.Z, but newer than X.Y.(Z-1).
-	remote=$(curl -fs --max-time 3 "$SCRIPT_URL" 2>/dev/null | _script_version)
 	_is_plain_version "$remote" || return 0
 	if [ "$(_version_compare "$base")" -lt "$(_version_compare "$remote")" ]; then
 		older=1
@@ -128,17 +130,19 @@ _check_image_version() {
 	local local_version remote_version
 	[ -z "${DEV_PROXY_IMAGE-}" ] || return 0
 	local_version=$($RUNNER inspect --format="{{.Config.Labels.version}}" "$CONTAINER_NAME" 2>/dev/null) || return 0
-	remote_version=$(curl -fs --max-time 2 "$CONTAINER_TAGS_URL" 2>/dev/null | _newest_stable_tag)
+	remote_version=$(curl -fs --connect-timeout 1 --max-time 2 "$CONTAINER_TAGS_URL" 2>/dev/null | _newest_stable_tag)
 	[ -n "$remote_version" ] || return 0
 	if [ "$(_version_compare "$local_version")" -lt "$(_version_compare "$remote_version")" ]; then
 		echo "A newer dev-proxy image ($remote_version) is available. Run '${bold}$0 update${normal}'."
 	fi
 }
 
-# Prints notes about a newer script or image. Never pulls, needs no ping, and
-# takes at most about 5 seconds (time limits 3 s + 2 s).
+# Prints notes about a newer script or image. Never pulls and needs no ping.
+# Each request waits at most 1 s for a connection (3 s and 2 s in total).
+# When the script request fails (offline), the image request is skipped, so
+# an offline run waits about 1 s at most.
 _check_for_updates() {
-	_check_script_version
+	_check_script_version || return 0
 	_check_image_version
 }
 
@@ -349,10 +353,19 @@ _show_vhosts() {
 	fi
 }
 
+# The messages of the engine (stderr) show only when the stop fails; then the
+# script ends with the exit code of the engine.
 _stop() {
+	local err status=0
 	if _container_exists; then
 		echo "Stopping container $CONTAINER_NAME"
-		$RUNNER stop "$CONTAINER_NAME" 2>/dev/null
+		# fd 3 = our stdout: the output of the engine goes there, its stderr to err.
+		{ err=$($RUNNER stop "$CONTAINER_NAME" 2>&1 >&3); } 3>&1 || status=$?
+		if [ "$status" -ne 0 ]; then
+			[ -z "$err" ] || echo "$err" >&2
+			echo "Could not stop the container $CONTAINER_NAME." >&2
+			exit "$status"
+		fi
 	fi
 }
 
@@ -395,8 +408,9 @@ _arg_error() { # <message>
 # options, and COMMAND (empty when there is none; "start" for "start" and for
 # an unknown word). The command can come before, between or after the
 # options; a second command is an error. An option value can be given as
-# "-s V", "-sV", "--secure V" or "--secure=V". Plain bash, because the BSD
-# getopt of macOS has no long options.
+# "-s V", "-sV", "--secure V" or "--secure=V". A lone "--" is skipped (the
+# GNU getopt of old scripts accepted it). Plain bash, because the BSD getopt
+# of macOS has no long options.
 _parse_args() {
 	local option value
 	COMMAND=
@@ -433,6 +447,7 @@ _parse_args() {
 			echo "dev-proxy version $VERSION"
 			exit 0
 			;;
+		--) ;;
 		-*) _arg_error "unknown option $option" ;;
 		*)
 			[ -z "$COMMAND" ] || _arg_error "only one command is allowed: $COMMAND, $option"

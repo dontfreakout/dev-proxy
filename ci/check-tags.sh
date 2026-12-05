@@ -7,10 +7,15 @@
 # git tag, for example v1.3.0 or v1.3.0-dev.1. Fails when:
 # - the list is empty;
 # - a tag does not start with ghcr.io/ or docker.io/, or has no :tag part;
+# - a part of the image name is empty (docker.io//dev-proxy:1.3.0, as with an
+#   empty secret);
 # - a docker.io tag does not end in :latest or :X.Y.Z (old start-proxy.sh
 #   scripts break for good when Docker Hub has any other tag);
 # - REF is a pre-release (contains "-") and a tag ends in :latest or starts
-#   with docker.io/.
+#   with docker.io/;
+# - REF is a stable release (vX.Y.Z) and the list has no
+#   docker.io/<name>/dev-proxy:X.Y.Z or no docker.io/<name>/dev-proxy:latest
+#   (old scripts pull latest from Docker Hub).
 # Prints the reason and exits 1 on failure.
 
 set -eu
@@ -20,8 +25,11 @@ set -eu
 	exit 2
 }
 ref=$1
+version=${ref#v}
 count=0
 bad=0
+hub_version=0
+hub_latest=0
 
 complain() {
 	echo "check-tags: $1" >&2
@@ -39,6 +47,23 @@ while IFS= read -r line || [ -n "$line" ]; do
 		case "${tag##*/}" in
 		*:?*) ;;
 		*) complain "tag has no :tag part: $tag" ;;
+		esac
+		case "/${tag%:*}/" in
+		*//*) complain "image name has an empty part: $tag" ;;
+		esac
+		# docker.io/<name>/dev-proxy:<suffix> with one non-empty <name>
+		case "${tag%:*}" in
+		docker.io/*/dev-proxy)
+			name=${tag#docker.io/}
+			name=${name%%/dev-proxy:*}
+			case "$name" in
+			"" | */*) ;;
+			*)
+				[ "$suffix" != "$version" ] || hub_version=1
+				[ "$suffix" != latest ] || hub_latest=1
+				;;
+			esac
+			;;
 		esac
 		case "$tag" in
 		docker.io/*)
@@ -62,5 +87,12 @@ while IFS= read -r line || [ -n "$line" ]; do
 done
 
 [ "$count" -gt 0 ] || complain "the tag list is empty"
+case "$ref" in
+*-*) ;;
+*)
+	[ "$hub_version" -eq 1 ] || complain "stable $ref needs the Docker Hub tag docker.io/<name>/dev-proxy:$version"
+	[ "$hub_latest" -eq 1 ] || complain "stable $ref needs the Docker Hub tag docker.io/<name>/dev-proxy:latest"
+	;;
+esac
 [ "$bad" -eq 0 ] || exit 1
 echo "check-tags: ok ($count tags for $ref)"

@@ -182,6 +182,7 @@ and the `start-proxy.sh` output show a warning. To renew a root that dev-proxy m
 
 1. Stop the proxy: `./start-proxy.sh stop`
 2. Delete the `RootCa.*` files in the certs folder (`${XDG_CONFIG_HOME:-~/.config}/dev-proxy/certs`, default `~/.config/dev-proxy/certs`, on Linux and macOS).
+   On Linux with rootful Docker, root owns these files (and sometimes the folder). Delete them with `sudo`, for example `sudo rm ~/.config/dev-proxy/certs/RootCa.*`.
 3. Start the proxy: `./start-proxy.sh`
 4. Import the new `RootCa.crt` into your browsers and systems (see above). Remove the old root.
 
@@ -202,7 +203,6 @@ A pre-release script tells you when the matching stable release exists.
 ## Roadmap
  - add option to install as docker service
  - possibility to install certificate system-wide
- - check for new version and self update
 
 See the [open issues]() for a list of proposed features (and known issues).
 

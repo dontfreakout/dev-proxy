@@ -120,7 +120,7 @@ test_tags_need_a_tag_part() {
 }
 
 test_tags_strip_carriage_return() {
-	printf 'ghcr.io/dontfreakout/dev-proxy:1.3.0\r\nghcr.io/dontfreakout/dev-proxy:latest\r\n' | "$CHECK_TAGS" v1.3.0
+	printf 'docker.io/dontfreakout/dev-proxy:1.3.0\r\ndocker.io/dontfreakout/dev-proxy:latest\r\nghcr.io/dontfreakout/dev-proxy:1.3.0\r\n' | "$CHECK_TAGS" v1.3.0
 	assert_eq 0 $? "exit code"
 	_tags_fail v1.3.0-dev.1 "$(printf 'ghcr.io/dontfreakout/dev-proxy:latest\r')"
 }
@@ -151,6 +151,25 @@ test_tags_dockerhub_no_dev() {
 test_tags_stable_ok() {
 	printf 'docker.io/dontfreakout/dev-proxy:1.3.0\ndocker.io/dontfreakout/dev-proxy:latest\nghcr.io/dontfreakout/dev-proxy:1.3.0\nghcr.io/dontfreakout/dev-proxy:latest\nghcr.io/dontfreakout/dev-proxy:dev\n' | "$CHECK_TAGS" v1.3.0
 	assert_eq 0 $? "exit code"
+}
+
+# A stable release must reach Docker Hub: docker.io/<name>/dev-proxy with the
+# version of the ref and with latest (old scripts pull latest from there).
+test_tags_stable_needs_dockerhub_tags() {
+	_tags_fail v1.3.0 "$(printf 'ghcr.io/dontfreakout/dev-proxy:1.3.0\nghcr.io/dontfreakout/dev-proxy:latest')"
+	_tags_fail v1.3.0 "$(printf 'docker.io/dontfreakout/dev-proxy:1.3.0\nghcr.io/dontfreakout/dev-proxy:latest')"
+	_tags_fail v1.3.0 "$(printf 'docker.io/dontfreakout/dev-proxy:latest\nghcr.io/dontfreakout/dev-proxy:1.3.0')"
+	_tags_fail v1.3.0 "$(printf 'docker.io/dontfreakout/dev-proxy:1.2.9\ndocker.io/dontfreakout/dev-proxy:latest')"
+	_tags_fail v1.3.0 "$(printf 'docker.io/dontfreakout/other:1.3.0\ndocker.io/dontfreakout/other:latest')"
+	_tags_fail v1.3.0 "$(printf 'docker.io/dev-proxy:1.3.0\ndocker.io/dev-proxy:latest')"
+}
+
+# An empty secret gives "docker.io//dev-proxy": never push such a name.
+test_tags_reject_empty_name_segment() {
+	_tags_fail v1.3.0 "$(printf 'docker.io//dev-proxy:1.3.0\ndocker.io//dev-proxy:latest\nghcr.io/dontfreakout/dev-proxy:1.3.0')"
+	_tags_fail v1.3.0 "$(printf 'docker.io/dontfreakout/dev-proxy:1.3.0\ndocker.io/dontfreakout/dev-proxy:latest\ndocker.io//dev-proxy:1.3.0')"
+	_tags_fail v1.3.0-dev.1 'ghcr.io//dev-proxy:1.3.0-dev.1'
+	_tags_fail v1.3.0-dev.1 'ghcr.io/dontfreakout/:1.3.0-dev.1'
 }
 
 test_tags_empty_fails() {

@@ -70,6 +70,9 @@ _stub() { # <name>
 #   STUB_EXEC_OUTPUT   output of "exec"
 #   STUB_EXEC_ERROR    error output (stderr) of "exec"
 #   STUB_EXEC_STATUS   exit code of "exec"
+#   STUB_STOP_OUTPUT   output of "stop"
+#   STUB_STOP_ERROR    error output (stderr) of "stop"
+#   STUB_STOP_STATUS   exit code of "stop"
 # "inspect" of a missing object fails, like the real engine.
 _stub_engine() { # <name>
 	_stub "$1" <<'EOF'
@@ -95,6 +98,11 @@ exec)
 	[ -z "${STUB_EXEC_ERROR-}" ] || echo "$STUB_EXEC_ERROR" >&2
 	[ -z "${STUB_EXEC_OUTPUT-}" ] || echo "$STUB_EXEC_OUTPUT"
 	exit "${STUB_EXEC_STATUS:-0}"
+	;;
+stop)
+	[ -z "${STUB_STOP_ERROR-}" ] || echo "$STUB_STOP_ERROR" >&2
+	[ -z "${STUB_STOP_OUTPUT-}" ] || echo "$STUB_STOP_OUTPUT"
+	exit "${STUB_STOP_STATUS:-0}"
 	;;
 run)
 	echo 0123456789ab
@@ -220,6 +228,22 @@ test_missing_value_fails() {
 	assert_eq 1 "$status" "exit code for --secure="
 	_run _parse_args -n ""
 	assert_eq 1 "$status" "exit code for an empty network name"
+}
+
+# GNU getopt of old scripts accepted "--" (the end of the options).
+test_double_dash_is_accepted() {
+	local out status
+	_load
+	_run _parse_args --
+	assert_eq 0 "$status" "exit code for a lone --; output: $out"
+	_parse_args --
+	assert_eq "" "$COMMAND" "no command"
+	_parse_args -s 9443 -- stop
+	assert_eq stop "$COMMAND" "command after --"
+	assert_eq 9443 "$SECURE_PORT" "option before --"
+	_parse_args list -- -c x
+	assert_eq list "$COMMAND" "command before --"
+	assert_eq x "$CONTAINER_NAME" "option after --"
 }
 
 test_two_commands_fail() {
@@ -600,6 +624,46 @@ test_uninstall_removes_container_and_network() {
 	assert_line "$log" "network rm dp_unit_net" "network removed"
 }
 
+# A failed stop shows the error of the engine and ends with its exit code.
+test_stop_failure_prints_engine_error() {
+	local out status
+	_load
+	_stub_engine docker
+	_check_socket() { :; }
+	export STUB_CONTAINER=running STUB_STOP_STATUS=125 STUB_STOP_ERROR="Error: stop dp-unit-proxy: permission denied"
+	_run main stop -c dp-unit-proxy -n dp_unit_net
+	assert_eq 125 "$status" "exit code of the engine; output: $out"
+	assert_line "$out" "Error: stop dp-unit-proxy: permission denied" "error of the engine"
+	assert_line "$out" "Could not stop the container dp-unit-proxy." "message"
+}
+
+# "uninstall" does not remove a container that it could not stop.
+test_uninstall_stops_at_failed_stop() {
+	local out status
+	_load
+	_stub_engine docker
+	_check_socket() { :; }
+	export STUB_CONTAINER=running STUB_NETWORK=1 STUB_STOP_STATUS=125 STUB_STOP_ERROR="Error: timeout"
+	_run main uninstall -c dp-unit-proxy -n dp_unit_net
+	assert_eq 125 "$status" "exit code of the engine; output: $out"
+	assert_line "$out" "Error: timeout" "error of the engine"
+	assert_eq 0 "$(_count_calls "rm ")" "container not removed; calls: $(cat "$ENGINE_LOG")"
+}
+
+# A successful stop keeps the output of the engine and hides its warnings.
+test_stop_success_hides_engine_warnings() {
+	local out status
+	_load
+	_stub_engine docker
+	_check_socket() { :; }
+	export STUB_CONTAINER=running STUB_STOP_OUTPUT=dp-unit-proxy STUB_STOP_ERROR="WARN[0010] StopSignal SIGTERM failed to stop the container in 10 seconds"
+	_run main stop -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_line "$out" "Stopping container dp-unit-proxy" "message"
+	assert_line "$out" "dp-unit-proxy" "output of the engine"
+	assert_not_contains "$out" "WARN" "no warning of the engine"
+}
+
 # The image's show-vhosts.sh exits non-zero when there are no vhosts.
 test_list_without_vhosts() {
 	local out status
@@ -803,7 +867,7 @@ test_script_check_reports_newer_master() {
 	_run _check_script_version
 	assert_eq 0 "$status" "exit code"
 	assert_eq "Script is out of date. Run '$0 update' to update." "$out" "message"
-	assert_line "$(cat "$CURL_LOG")" "-fs --max-time 3 $SCRIPT_URL" "curl arguments (3 s limit)"
+	assert_line "$(cat "$CURL_LOG")" "-fs --connect-timeout 1 --max-time 3 $SCRIPT_URL" "curl arguments (1 s to connect, 3 s limit)"
 }
 
 # A pre-release script is older than the stable script with the same number.
@@ -849,7 +913,7 @@ test_script_check_silent_on_failure() {
 	VERSION=1.3.0
 	export STUB_CURL_STATUS=7
 	_run _check_script_version
-	assert_eq 0 "$status" "exit code when curl fails"
+	assert_eq 1 "$status" "exit code when curl fails (offline)"
 	assert_eq "" "$out" "no message when curl fails"
 	unset STUB_CURL_STATUS
 	export STUB_BODY='<html>VERSION=</html>'
@@ -858,7 +922,7 @@ test_script_check_silent_on_failure() {
 	assert_eq "" "$out" "no message for a page without a version"
 	rm "$UNIT_TMP/bin/curl"
 	_run _check_script_version
-	assert_eq 0 "$status" "exit code without curl"
+	assert_eq 1 "$status" "exit code without curl"
 	assert_eq "" "$out" "no message without curl"
 }
 
@@ -873,7 +937,7 @@ test_image_check_reports_newer_stable() {
 	_run _check_image_version
 	assert_eq 0 "$status" "exit code"
 	assert_eq "A newer dev-proxy image (1.3.0) is available. Run '$0 update'." "$out" "message"
-	assert_line "$(cat "$CURL_LOG")" "-fs --max-time 2 $CONTAINER_TAGS_URL" "curl arguments (2 s limit)"
+	assert_line "$(cat "$CURL_LOG")" "-fs --connect-timeout 1 --max-time 2 $CONTAINER_TAGS_URL" "curl arguments (1 s to connect, 2 s limit)"
 	assert_eq 0 "$(_count_calls "pull ")" "no pull"
 }
 
@@ -936,6 +1000,23 @@ EOF
 	assert_line "$out" "Script is out of date. Run '$0 update' to update." "script note"
 	assert_line "$out" "A newer dev-proxy image (1.3.0) is available. Run '$0 update'." "image note"
 	assert_eq 0 "$(_count_calls "ping")" "no ping"
+}
+
+# Offline the script request fails, and the Docker Hub request is skipped:
+# an offline start or "list" waits for one connection time limit (1 s) only.
+test_update_check_offline_skips_image_request() {
+	local out status
+	_load
+	_stub_engine docker
+	_stub_curl
+	RUNNER=docker CONTAINER_NAME=dp-unit-proxy VERSION=1.3.0
+	export STUB_CONTAINER=running STUB_LABEL=1.2.12 STUB_CURL_STATUS=28
+	_run _check_for_updates
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "" "$out" "no message offline"
+	assert_eq 1 "$(awk 'END { print NR }' "$CURL_LOG")" "one request; requests: $(cat "$CURL_LOG")"
+	assert_line "$(cat "$CURL_LOG")" "-fs --connect-timeout 1 --max-time 3 $SCRIPT_URL" "the script request"
+	assert_not_contains "$(cat "$CURL_LOG")" "hub.docker.com" "Docker Hub not asked"
 }
 
 ############################### Root CA #######################################

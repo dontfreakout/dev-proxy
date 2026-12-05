@@ -45,6 +45,12 @@ The version is in two places, and they must be equal:
 
 `ci/check-version.sh` checks this. Old script copies read the version with `grep -m 1 "VERSION="`, so keep the first `VERSION=` line unchanged in form and add no earlier line with `VERSION=`.
 
+## Which commits to tag
+
+Tag only commits on `develop`. Never push a `v*` tag before `develop` contains the release workflow (`.github/workflows/release.yml`).
+A tag push runs the workflows of the tagged commit. Until the 1.3.0 release, `master` and the older commits have the old workflow `build-deploy.yml`.
+A `v*` tag on such a commit runs that old workflow. It pushes the tag and `latest` to Docker Hub, also for a pre-release.
+
 ## Cut a pre-release
 
 A pre-release goes to GHCR only (`ghcr.io/dontfreakout/dev-proxy:X.Y.Z-dev.N` and `:dev`). It never goes to Docker Hub and never gets `latest`.
@@ -70,9 +76,9 @@ Keep this order. The images must exist before the script reaches `master`.
    git push origin vX.Y.Z
    ```
 3. Wait for the release workflow. It pushes `X.Y.Z` and `latest` to Docker Hub and GHCR, and moves GHCR `:dev` to the same build.
-4. Only then publish the script, as a fast-forward of `master` to the tag:
+4. Only then publish the script, as a fast-forward of `master` to the tagged commit (`^{commit}` makes this work for an annotated tag too):
    ```sh
-   git push origin vX.Y.Z:refs/heads/master
+   git push origin 'vX.Y.Z^{commit}:refs/heads/master'
    ```
 
 Never merge to `master` before the images exist. Never push to `master` in any way other than a fast-forward.
