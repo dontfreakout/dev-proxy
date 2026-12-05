@@ -13,8 +13,14 @@ import (
 
 const defaultDockerHost = "unix:///var/run/docker.sock"
 
-// DockerHost resolves the Docker endpoint like the docker command does:
-// DOCKER_HOST, else DOCKER_CONTEXT, else currentContext of the config file.
+// DockerHost resolves the Docker endpoint like the docker command does
+// (docker/cli, cli/command/cli.go, resolveContextName). The order is:
+//  1. DOCKER_HOST, when not empty. It wins even when DOCKER_CONTEXT is set.
+//  2. DOCKER_CONTEXT, when not empty. The value "default" means the default
+//     endpoint, unix:///var/run/docker.sock.
+//  3. currentContext of the config file.
+//  4. unix:///var/run/docker.sock.
+//
 // The second result is the name of the non-default context that selected the
 // endpoint, or an empty string. Only unix:// hosts are supported.
 func DockerHost(sys System) (host, context string, err error) {

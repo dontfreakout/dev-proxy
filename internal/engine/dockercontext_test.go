@@ -106,3 +106,44 @@ func TestDockerHostMissingContext(t *testing.T) {
 		t.Fatalf("want an error that names the context, got %v", err)
 	}
 }
+
+func TestDockerHostEnvWinsOverContextEnv(t *testing.T) {
+	cfg := t.TempDir()
+	writeContext(t, cfg, "colima", "unix:///home/u/.colima/docker.sock")
+	sys := fakeEnv(t.TempDir(), map[string]string{
+		"DOCKER_CONFIG":  cfg,
+		"DOCKER_HOST":    "unix:///run/user/1000/docker.sock",
+		"DOCKER_CONTEXT": "colima",
+	})
+	host, ctx, err := DockerHost(sys)
+	if err != nil || host != "unix:///run/user/1000/docker.sock" || ctx != "" {
+		t.Fatalf("got %q %q %v", host, ctx, err)
+	}
+}
+
+func TestDockerContextEnvWinsOverCurrentContext(t *testing.T) {
+	home := t.TempDir()
+	cfg := filepath.Join(home, ".docker")
+	writeContext(t, cfg, "colima", "unix:///home/u/.colima/docker.sock")
+	writeContext(t, cfg, "desktop-linux", "unix:///home/u/.docker/desktop/docker.sock")
+	if err := os.WriteFile(filepath.Join(cfg, "config.json"), []byte(`{"currentContext":"desktop-linux"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host, ctx, err := DockerHost(fakeEnv(home, map[string]string{"DOCKER_CONTEXT": "colima"}))
+	if err != nil || host != "unix:///home/u/.colima/docker.sock" || ctx != "colima" {
+		t.Fatalf("got %q %q %v", host, ctx, err)
+	}
+}
+
+func TestDockerContextEnvDefault(t *testing.T) {
+	home := t.TempDir()
+	cfg := filepath.Join(home, ".docker")
+	writeContext(t, cfg, "colima", "unix:///home/u/.colima/docker.sock")
+	if err := os.WriteFile(filepath.Join(cfg, "config.json"), []byte(`{"currentContext":"colima"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host, ctx, err := DockerHost(fakeEnv(home, map[string]string{"DOCKER_CONTEXT": "default"}))
+	if err != nil || host != "unix:///var/run/docker.sock" || ctx != "" {
+		t.Fatalf("got %q %q %v", host, ctx, err)
+	}
+}
