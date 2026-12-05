@@ -618,6 +618,15 @@ test_update_without_port_env_uses_defaults() {
 	assert_contains "$(cat "$ENGINE_LOG")" "-p 80:80 -p 443:443" "default ports"
 }
 
+test_update_empty_port_env_uses_default() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=$'HTTP_PORT=\nHTTPS_PORT='
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 80:80 -p 443:443" "default ports"
+}
+
 test_start_ignores_container_ports() {
 	local out status
 	_load
@@ -666,10 +675,10 @@ test_update_script_needs_a_file() {
 ############################### Hand-over #####################################
 
 # A new script that records its --prepare-update calls in $UNIT_TMP/prepare
-# and exits with <status> there. Its body uses shell builtins only.
+# (all its arguments) and exits with <status> there. Its body uses shell builtins only.
 _handover_body() { # <version> [prepare status]
 	# shellcheck disable=SC2016 # the body expands $1 when it runs
-	printf '#!/usr/bin/env bash\nVERSION=%s\nif [ "${1-}" = --prepare-update ]; then\n\techo prepared >>"%s/prepare"\n\texit %s\nfi\n' \
+	printf '#!/usr/bin/env bash\nVERSION=%s\nif [ "${1-}" = --prepare-update ]; then\n\techo "$*" >>"%s/prepare"\n\texit %s\nfi\n' \
 		"$1" "$UNIT_TMP" "${2:-0}"
 }
 
@@ -694,6 +703,11 @@ test_prepare_update_option_exits_zero() {
 	assert_eq 0 "$status" "exit code; output: $out"
 	assert_eq "" "$out" "no output"
 	assert_eq "" "$(cat "$ENGINE_LOG")" "no engine call"
+	# The original arguments follow it: they never cause a usage error.
+	_run main --prepare-update update -c x
+	assert_eq 0 "$status" "exit code with arguments; output: $out"
+	assert_eq "" "$out" "no output with arguments"
+	assert_eq "" "$(cat "$ENGINE_LOG")" "no engine call with arguments"
 }
 
 test_prepare_update_not_in_usage() {
@@ -717,13 +731,13 @@ test_update_hands_over_to_newer_version() {
 	assert_eq 0 "$status" "exit code; output: $out"
 	assert_eq "VERSION=9.1.0" "$(grep -m1 'VERSION=' "$SCRIPT_PATH")" "script replaced"
 	assert_eq 1 "$(awk 'END { print NR }' "$UNIT_TMP/prepare")" "one prepare call"
+	assert_eq "--prepare-update update -c dp-unit-proxy -n dp_unit_net" "$(cat "$UNIT_TMP/prepare")" "prepare call with the original arguments"
 	assert_eq "DEV_PROXY_HANDOVER=1 update -c dp-unit-proxy -n dp_unit_net" "$(cat "$UNIT_TMP/handover")" "hand-over"
 	assert_line "$out" "Script updated to version 9.1.0" "message"
-	log=$(cat "$ENGINE_LOG")
-	assert_not_contains "$log" "stop" "no stop"
-	assert_not_contains "$log" "rm" "no rm"
-	assert_not_contains "$log" "pull" "no pull"
-	assert_not_contains "$log" "run" "no run"
+	# Whole engine calls: "inspect" calls may be there, nothing that changes.
+	for log in "stop " "rm " "network rm " "pull " "run "; do
+		assert_eq 0 "$(_count_calls "$log")" "no '${log% }' call; calls: $(cat "$ENGINE_LOG")"
+	done
 }
 
 test_update_handover_keeps_argument_forms() {
@@ -761,6 +775,32 @@ test_update_failed_prepare_keeps_script() {
 	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
 	assert_eq 1 "$(_count_calls "pull ")" "one pull; calls: $(cat "$ENGINE_LOG")"
 	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
+}
+
+# No INT/TERM trap stays after the prepare call (success or failure).
+test_update_leaves_no_signal_trap() {
+	local out status
+	_handover_setup 9.1.0
+	_check() { _update_script; trap -p INT TERM; }
+	_run _check
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_not_contains "$out" "trap --" "trap after a prepare that succeeds"
+	_handover_setup 9.1.0 1
+	_run _check
+	assert_not_contains "$out" "trap --" "trap after a prepare that fails"
+}
+
+# Ctrl-C during the prepare call removes the temporary file and ends the run.
+test_update_interrupt_during_prepare_cleans_up() {
+	local out status
+	_handover_setup 9.1.0
+	# shellcheck disable=SC2016 # the body expands $PPID when it runs
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=9.1.0\nif [ "${1-}" = --prepare-update ]; then\n\tkill -INT $PPID\n\texit 0\nfi'
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 130 "$status" "exit code; output: $out"
+	assert_eq "start-proxy.sh" "$(_files_in "$UNIT_TMP/self")" "no temporary file"
+	assert_eq 0 "$(_count_calls "run -d ")" "proxy not started"
+	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
 }
 
 test_update_older_version_no_handover() {
@@ -971,12 +1011,20 @@ test_newest_stable_edge_cases() {
 	assert_eq "" "$out" "empty input"
 }
 
+# The download path of "update": _download_temp, then _install_downloaded (it
+# renames the temporary file over SCRIPT_PATH). Sets SCRIPT_PATH to <dest>.
+_download_to() { # <url> <dest>
+	SCRIPT_PATH=$2
+	_download_temp "$1" "$2" || return 1
+	_install_downloaded "$(_script_version "$TMP_SCRIPT")" >/dev/null
+}
+
 test_download_rejects_html() {
 	local out status
 	_load
 	_stub_curl
 	export STUB_BODY='<html>'
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code; output: $out"
 	[ ! -e "$UNIT_TMP/dest" ] || fail "dest written"
 	echo "ok: dest not written"
@@ -987,7 +1035,7 @@ test_download_rejects_dev_version() {
 	_load
 	_stub_curl
 	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0-dev.1\necho ok'
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code; output: $out"
 	[ ! -e "$UNIT_TMP/dest" ] || fail "dest written"
 	echo "ok: dest not written"
@@ -998,7 +1046,7 @@ test_download_rejects_syntax_error() {
 	_load
 	_stub_curl
 	export STUB_BODY=$'VERSION=1.4.0\nif then'
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code; output: $out"
 	[ ! -e "$UNIT_TMP/dest" ] || fail "dest written"
 	echo "ok: dest not written"
@@ -1010,10 +1058,10 @@ test_download_rejects_missing_or_late_version() {
 	_load
 	_stub_curl
 	export STUB_BODY=$'#!/usr/bin/env bash\necho ok'
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code without VERSION=; output: $out"
 	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0-dev.1\nVERSION=1.4.0'
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code for a pre-release in the first VERSION= line; output: $out"
 	[ ! -e "$UNIT_TMP/dest" ] || fail "dest written"
 	echo "ok: dest not written"
@@ -1025,7 +1073,7 @@ test_download_accepts_valid() {
 	_stub_curl
 	mkdir "$T"
 	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0\necho ok'
-	_run _download_script u "$T/dest"
+	_run _download_to u "$T/dest"
 	assert_eq 0 "$status" "exit code; output: $out"
 	grep -q 'VERSION=1.4.0' "$T/dest" || fail "content"
 	[ -x "$T/dest" ] || fail "dest is not executable"
@@ -1040,7 +1088,7 @@ test_download_temp_file_is_next_to_dest() {
 	_stub_curl
 	mkdir "$T"
 	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0\necho ok'
-	_run _download_script u "$T/dest"
+	_run _download_to u "$T/dest"
 	assert_eq 0 "$status" "exit code; output: $out"
 	tmp=$(awk '{ print $5 }' "$CURL_LOG")
 	case "$tmp" in
@@ -1058,7 +1106,7 @@ test_download_unwritable_dir_prints_one_line() {
 	echo old >"$T/dest"
 	chmod 555 "$T"
 	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0\necho ok'
-	_run _download_script u "$T/dest"
+	_run _download_to u "$T/dest"
 	chmod 755 "$T"
 	assert_eq 1 "$status" "exit code; output: $out"
 	assert_eq "Cannot write to the directory $T." "$out" "message"
@@ -1071,7 +1119,7 @@ test_download_curl_failure() {
 	_load
 	_stub_curl
 	export STUB_CURL_STATUS=22
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code; output: $out"
 	[ ! -e "$UNIT_TMP/dest" ] || fail "dest written"
 	echo "ok: dest not written"
@@ -1084,10 +1132,31 @@ test_download_failure_keeps_existing_file() {
 	mkdir "$UNIT_TMP/dir"
 	echo old >"$UNIT_TMP/dir/start-proxy.sh"
 	export STUB_BODY='<html>'
-	_run _download_script u "$UNIT_TMP/dir/start-proxy.sh"
+	_run _download_to u "$UNIT_TMP/dir/start-proxy.sh"
 	assert_ne 0 "$status" "exit code; output: $out"
 	assert_eq old "$(cat "$UNIT_TMP/dir/start-proxy.sh")" "old file kept"
 	assert_eq start-proxy.sh "$(_files_in "$UNIT_TMP/dir")" "no temporary file left"
+}
+
+# A failed rename removes the temporary file and keeps the old script.
+test_install_downloaded_failure_keeps_old_file() {
+	local out status T=$UNIT_TMP/t
+	_load
+	_stub_curl
+	mkdir "$T"
+	echo old >"$T/start-proxy.sh"
+	SCRIPT_PATH=$T/start-proxy.sh
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0\necho ok'
+	_download_temp u "$SCRIPT_PATH"
+	[ -f "$TMP_SCRIPT" ] || fail "no temporary file"
+	# The tool is a link to the host tool: remove it before the stub.
+	rm -f "$UNIT_TMP/bin/mv"
+	_stub mv <<<'exit 1'
+	_run _install_downloaded 1.4.0
+	assert_eq 1 "$status" "exit code; output: $out"
+	assert_contains "$out" "Could not update the script: kept version $VERSION." "message"
+	assert_eq old "$(cat "$T/start-proxy.sh")" "old file kept"
+	assert_eq start-proxy.sh "$(_files_in "$T")" "temporary file removed"
 }
 
 test_script_check_reports_newer_master() {
@@ -1339,6 +1408,15 @@ test_start_warns_about_root_ca() {
 test_first_version_line_is_canonical() {
 	_load
 	assert_eq "VERSION=$VERSION" "$(grep -m1 'VERSION=' "$SCRIPT_UNDER_TEST")" "first VERSION= line"
+}
+
+# "sh start-proxy.sh" on macOS is bash 3.2 in POSIX mode: it rejects
+# constructs such as "< <(...)". (Bash 5.1 and newer accept them: the macOS
+# CI job catches it.)
+test_script_parses_in_posix_mode() {
+	local out status
+	_run "$BASH" --posix -n "$SCRIPT_UNDER_TEST"
+	assert_eq 0 "$status" "exit code; output: $out"
 }
 
 test_executed_script_runs_main() {

@@ -19,7 +19,11 @@ jobs:
       - run: ci/check-version.sh --tag "$GITHUB_REF_NAME"
       # latest: this is the highest stable version. dev: this is the highest version of all tags.
       - id: flags
-        run: git tag -l 'v*' | ci/tag-flags.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+        run: |
+          # An empty or incomplete tag list must never give latest=true.
+          git tag -l 'v*' > tags.txt
+          grep -qxF "$GITHUB_REF_NAME" tags.txt || { echo "$GITHUB_REF_NAME is not in the tag list" >&2; exit 1; }
+          ci/tag-flags.sh "$GITHUB_REF_NAME" < tags.txt >> "$GITHUB_OUTPUT"
       # Tags only on develop or release/X.Y.x. A tag that gets latest also needs master in its history.
       - if: ${{ steps.flags.outputs.latest != 'true' }}
         run: ci/check-branch.sh "$GITHUB_REF_NAME"

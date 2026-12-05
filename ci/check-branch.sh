@@ -9,7 +9,8 @@
 # map to release/1.3.x). NAME defaults to origin. Otherwise it names the
 # allowed branches and exits 1.
 # With --needs-master-ancestor it also fails unless NAME/master is an ancestor
-# of the commit of TAG. Use it for a tag that gets :latest.
+# of the commit of TAG. Use it for a tag that gets :latest. The message names
+# the release branch of the newest stable tag in master's history.
 
 set -eu
 
@@ -59,8 +60,15 @@ fi
 
 if [ -n "$need_master" ]; then
 	git rev-parse --verify --quiet "refs/remotes/$remote/master^{commit}" >/dev/null || die "no $remote/master branch"
-	git merge-base --is-ancestor "refs/remotes/$remote/master" "$commit" ||
-		die "master is not an ancestor of $tag: merge $release_branch into develop first"
+	if ! git merge-base --is-ancestor "refs/remotes/$remote/master" "$commit"; then
+		# The branch to merge is the one of the version that master points to
+		# (the newest stable tag in master's history), not the one of TAG.
+		master_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude 'v*-*' "refs/remotes/$remote/master" 2>/dev/null) || master_tag=
+		if [[ $master_tag =~ $re ]]; then
+			die "master is not an ancestor of $tag: merge release/${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.x into develop first"
+		fi
+		die "master is not an ancestor of $tag: merge the release branch that master points to into develop first"
+	fi
 fi
 
 echo "check-branch: ok ($tag)"

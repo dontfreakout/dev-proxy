@@ -45,7 +45,9 @@ dp_wait_proxy
 dp_wait_route app.localhost
 assert_contains "$(dp_curl https app.localhost /)" "Host: app.localhost" "proxy works after the failed preparation"
 
-# The new script updates itself when master has a newer stable version.
+# The new script hands the update over when master has a newer stable
+# version: prepare runs, the file is replaced, the new file runs with
+# DEV_PROXY_HANDOVER=1 (no second download) and pulls the image once.
 sed 's/^VERSION=.*/VERSION=9.9.9/' "$DP_REPO/start-proxy.sh" >"$DP_TMP/master-9.9.9.sh"
 dp_shim_calls_clear
 out=$(DP_MASTER_SCRIPT="$DP_TMP/master-9.9.9.sh" dp_run_script 1.2.9 update) || fail "update failed: $out"

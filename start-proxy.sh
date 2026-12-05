@@ -180,20 +180,9 @@ _download_temp() { # <url> <dest>
 	fi
 	if ! _fetch_valid_script "$1" "$TMP_SCRIPT"; then
 		rm -f "$TMP_SCRIPT"
+		TMP_SCRIPT=
 		return 1
 	fi
-}
-
-# Replaces <dest> with a valid script from <url>. The new file is renamed
-# over <dest>, so a bash that runs <dest> keeps reading the old file. On
-# failure <dest> stays as it was.
-_download_script() { # <url> <dest>
-	_download_temp "$1" "$2" || return 1
-	if chmod +rx "$TMP_SCRIPT" && mv -f "$TMP_SCRIPT" "$2"; then
-		return 0
-	fi
-	rm -f "$TMP_SCRIPT"
-	return 1
 }
 
 # Replaces this script by master's. A newer version first prepares itself
@@ -213,11 +202,15 @@ _update_script() {
 	fi
 	new=$(_script_version "$TMP_SCRIPT")
 	if _is_newer_version "$new" "$VERSION"; then
-		if ! "$BASH" "$TMP_SCRIPT" --prepare-update; then
+		# Ctrl-C during the prepare call must not leave the temporary file.
+		trap 'rm -f "$TMP_SCRIPT"; exit 130' INT TERM
+		if ! "$BASH" "$TMP_SCRIPT" --prepare-update ${MAIN_ARGS[@]+"${MAIN_ARGS[@]}"}; then
+			trap - INT TERM
 			rm -f "$TMP_SCRIPT"
 			echo "Could not prepare version $new: kept version $VERSION." >&2
 			return 0
 		fi
+		trap - INT TERM
 		_install_downloaded "$new" || return 0
 		_handover
 		exit 0 # not reached: _handover replaces this process
@@ -380,14 +373,17 @@ _init() {
 # container (nothing when the container or the variable is missing).
 _container_env_value() { # <NAME>
 	local line
-	while IFS= read -r line; do
-		case "$line" in
-		"$1="*)
-			echo "${line#"$1="}"
-			return 0
-			;;
-		esac
-	done < <($RUNNER inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER_NAME" 2>/dev/null)
+	# A pipe, not a process substitution: "sh start-proxy.sh" (bash 3.2 in
+	# POSIX mode) cannot parse "< <(...)". The loop runs in a subshell.
+	$RUNNER container inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER_NAME" 2>/dev/null |
+		while IFS= read -r line; do
+			case "$line" in
+			"$1="*)
+				echo "${line#"$1="}"
+				break
+				;;
+			esac
+		done
 	return 0
 }
 

@@ -324,12 +324,58 @@ test_check_branch_master_not_ancestor_fails() {
 	local status out
 	_mk_repo
 	git tag v1.3.1 release/1.3.x
+	git tag v1.3.0 master
 	git checkout -q master
 	git commit -q --allow-empty -m m2
 	git push -q origin master
 	_branch_status --needs-master-ancestor v1.3.1
 	assert_eq 1 "$status" "exit code"
 	assert_contains "$out" "master is not an ancestor of v1.3.1: merge release/1.3.x into develop first" "message"
+}
+
+# The tag is on develop, master is at a stable tag of an older line: the
+# message names the branch of that line, not the one of the new tag.
+test_check_branch_master_not_ancestor_names_master_line() {
+	local status out
+	_mk_repo
+	git tag v1.2.9 master
+	git push -q origin v1.2.9
+	git checkout -q master
+	git commit -q --allow-empty -m m2
+	git tag v1.3.0
+	git push -q origin master
+	git tag v1.4.0 develop
+	_branch_status --needs-master-ancestor v1.4.0
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "master is not an ancestor of v1.4.0: merge release/1.3.x into develop first" "message"
+	assert_not_contains "$out" "release/1.4.x" "no branch of the tag"
+}
+
+test_check_branch_master_not_ancestor_without_stable_tag() {
+	local status out
+	_mk_repo
+	git tag v1.4.0 develop
+	git checkout -q master
+	git commit -q --allow-empty -m m2
+	git push -q origin master
+	_branch_status --needs-master-ancestor v1.4.0
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "master is not an ancestor of v1.4.0: merge the release branch that master points to into develop first" "message"
+}
+
+test_check_branch_annotated_tag_ok() {
+	_mk_repo
+	git tag -a v1.4.0-dev.1 -m "pre-release" develop
+	"$CHECK_BRANCH" v1.4.0-dev.1
+}
+
+test_tags_latest_yes_flag() {
+	local status=0
+	printf 'docker.io/dontfreakout/dev-proxy:1.3.1\ndocker.io/dontfreakout/dev-proxy:latest\nghcr.io/dontfreakout/dev-proxy:1.3.1\nghcr.io/dontfreakout/dev-proxy:latest\n' |
+		"$CHECK_TAGS" v1.3.1 --latest yes >/dev/null
+	printf 'ghcr.io/dontfreakout/dev-proxy:1.3.1\nghcr.io/dontfreakout/dev-proxy:latest\n' |
+		"$CHECK_TAGS" v1.3.1 --latest yes >/dev/null 2>&1 || status=$?
+	assert_eq 1 "$status" "exit code without docker.io latest"
 }
 
 test_tags_no_latest_flag_rejects_latest() {
