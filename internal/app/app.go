@@ -636,7 +636,10 @@ const defaultRootCA = "RootCa"
 func (r *runner) certInstall(ctx context.Context, inv cli.Invocation) int {
 	env := r.env
 	cfgPath := config.Path(env.Getenv, env.Home)
-	name := r.rootCAName(ctx, inv, cfgPath)
+	name, err := r.rootCAName(ctx, inv, cfgPath)
+	if err != nil {
+		return r.fail(err)
+	}
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return r.fail(fmt.Errorf("the root CA name %q of the container is not valid", name))
 	}
@@ -660,9 +663,10 @@ func (r *runner) certInstall(ctx context.Context, inv cli.Invocation) int {
 }
 
 // rootCAName returns the ROOTCA of the container, or RootCa. The engine is
-// chosen as in the other commands that create nothing, but no question is
-// asked and no error stops the command: without an engine the name is RootCa.
-func (r *runner) rootCAName(ctx context.Context, inv cli.Invocation, cfgPath string) string {
+// chosen as in the other commands that create nothing, and no question is
+// asked. Without any engine (none found, none asked for) the name is RootCa.
+// Any other failure is an error: a wrong guess could install the wrong file.
+func (r *runner) rootCAName(ctx context.Context, inv cli.Invocation, cfgPath string) (string, error) {
 	env := r.env
 	name := inv.Container
 	if name == "" {
@@ -670,11 +674,14 @@ func (r *runner) rootCAName(ctx context.Context, inv cli.Invocation, cfgPath str
 	}
 	file, _, err := config.Load(cfgPath)
 	if err != nil {
-		return defaultRootCA
+		return "", err
 	}
 	conns := &connections{connect: env.Connect}
 	defer conns.close()
 	found, attempts := env.Discover(ctx)
+	if len(found) == 0 && inv.Engine == "" && file.Engine == "" {
+		return defaultRootCA, nil
+	}
 	var withContainer []engine.Endpoint
 	if inv.Engine == "" && file.Engine == "" && len(found) > 1 {
 		withContainer = conns.having(ctx, found, name)
@@ -689,15 +696,18 @@ func (r *runner) rootCAName(ctx context.Context, inv cli.Invocation, cfgPath str
 		Attempts:      attempts,
 	})
 	if err != nil {
-		return defaultRootCA
+		return "", err
 	}
 	client, err := conns.get(ctx, ep)
 	if err != nil {
-		return defaultRootCA
+		return "", err
 	}
 	c, ok, err := client.Container(ctx, name)
-	if err != nil || !ok || c.Env["ROOTCA"] == "" {
-		return defaultRootCA
+	if err != nil {
+		return "", fmt.Errorf("cannot inspect the container %s: %w", name, err)
 	}
-	return c.Env["ROOTCA"]
+	if !ok || c.Env["ROOTCA"] == "" {
+		return defaultRootCA, nil
+	}
+	return c.Env["ROOTCA"], nil
 }

@@ -1605,3 +1605,51 @@ func TestCertInstallUnknownLinuxNamesID(t *testing.T) {
 		t.Errorf("exit, err %q", h.err.String())
 	}
 }
+
+func TestCertInstallBrokenConfigFails(t *testing.T) {
+	h := newHarness(t)
+	h.writeRootCA("RootCa")
+	if err := os.WriteFile(h.configPath(), []byte("engine: [podman\nhttp_port: 80\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("cert-install", "--dry-run"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	e := h.err.String()
+	if !strings.Contains(e, h.configPath()) || !strings.Contains(e, "line") || h.out.Len() != 0 {
+		t.Errorf("err %q out %q", e, h.out.String())
+	}
+}
+
+func TestCertInstallUnresolvedEngineFails(t *testing.T) {
+	h := newHarness(t) // only rootless Podman
+	h.writeRootCA("RootCa")
+	if code := h.run("cert-install", "--dry-run", "--engine", "docker"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if h.err.Len() == 0 || h.out.Len() != 0 || len(h.cert.ran) != 0 {
+		t.Errorf("err %q out %q", h.err.String(), h.out.String())
+	}
+	// A configured engine that does not answer is an error too.
+	h.writeConfig(config.File{Engine: "docker"})
+	if code := h.run("cert-install", "--dry-run"); code != 1 || h.out.Len() != 0 {
+		t.Errorf("exit %d out %q", code, h.out.String())
+	}
+}
+
+func TestCertInstallContainerLookupErrorFails(t *testing.T) {
+	h := newHarness(t)
+	h.writeRootCA("RootCa")
+	h.fake().Errors["container"] = errors.New("engine broke")
+	if code := h.run("cert-install", "--dry-run"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(h.err.String(), "engine broke") || h.out.Len() != 0 {
+		t.Errorf("err %q out %q", h.err.String(), h.out.String())
+	}
+	delete(h.fake().Errors, "container")
+	h.connectErr[h.found[0].Host] = errors.New("no connect")
+	if code := h.run("cert-install", "--dry-run"); code != 1 {
+		t.Errorf("connect error: exit %d", code)
+	}
+}
