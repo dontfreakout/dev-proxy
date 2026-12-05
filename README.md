@@ -25,11 +25,15 @@
       <ul>
         <li><a href="#prerequisites">Prerequisites</a></li>
         <li><a href="#installation">Installation</a></li>
+        <li><a href="#what-the-script-does">What the script does</a></li>
+        <li><a href="#manual-install-of-the-launcher">Manual install of the launcher</a></li>
+        <li><a href="#recovery">Recovery</a></li>
       </ul>
     </li>
     <li>
       <a href="#usage">Usage</a>
       <ul>
+        <li><a href="#configuration-file">Configuration file</a></li>
         <li><a href="#ssl-certificate">SSL certificate</a></li>
         <li><a href="#root-ca-expired">Root CA expired</a></li>
         <li><a href="#testing-pre-releases">Testing pre-releases</a></li>
@@ -47,6 +51,8 @@
 ### Prerequisites
 To use this project you need to have Docker or Podman installed. No other dependencies are required.
 The script runs with the system bash on macOS (bash 3.2). GNU `getopt` is not needed.
+The launcher that the script downloads needs macOS 13 or later, or Linux.
+For an older system, see [What the script does](#what-the-script-does).
 
 ### Installation
 You can download the script and run it from there. Alternatively you can clone the repository and run the script from there
@@ -68,6 +74,53 @@ mv start-proxy.sh ~/.local/bin/dev-proxy
 ```
 Keep the script as a real file in your `PATH`, not as a symlink. The `update` command replaces the script file.
 If you use a symlink, `update` replaces the symlink with a regular file.
+
+### What the script does
+Since version 1.4.0, `start-proxy.sh` is a small bootstrap. The proxy logic is in a launcher binary (written in Go).
+On the first run, the script does these steps:
+
+1. It downloads the launcher binary for its own version, your system and your CPU from the GitHub release.
+2. It checks the SHA-256 of the binary against a value that is written in the script.
+3. It test-runs the binary.
+4. It keeps the binary in `${XDG_DATA_HOME:-~/.local/share}/dev-proxy/bin/` and runs it.
+
+Later runs use the kept binary at once, with no download. The script does not change your commands: it passes all arguments to the launcher.
+The launcher honors the `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` variables for its update checks.
+
+The launcher needs macOS 13 or later, or Linux. A system that is older cannot run it.
+Use the last bash script instead:
+```sh
+curl -O https://raw.githubusercontent.com/dontfreakout/dev-proxy/v1.3.0/start-proxy.sh
+```
+
+#### First setup
+On the first setup, the launcher asks which ports the proxy must use. It asks only when all of these are true:
+
+- the proxy container does not exist yet,
+- the command runs in a terminal,
+- no port option (`-s`, `-i`) and no config file gives the ports.
+
+The launcher writes your answers to the [configuration file](#configuration-file). It never asks again.
+Without a terminal (for example in a script), it asks nothing and uses the default ports.
+
+### Manual install of the launcher
+Use this when the script cannot download the binary (for example behind a firewall).
+
+1. Open the release page of your version on GitHub: `https://github.com/dontfreakout/dev-proxy/releases`.
+2. Download `dev-proxy-<os>-<arch>` and `dev-proxy-<os>-<arch>.sig`. The `<os>` is `linux` or `darwin`. The `<arch>` is `amd64` or `arm64`.
+3. Put the binary at `~/.local/share/dev-proxy/bin/dev-proxy-<version>-<os>-<arch>` (the folder is `${XDG_DATA_HOME:-~/.local/share}/dev-proxy/bin` when `XDG_DATA_HOME` is set). The `<version>` is the `VERSION=` value of your `start-proxy.sh`.
+4. Make it executable: `chmod +x ~/.local/share/dev-proxy/bin/dev-proxy-<version>-<os>-<arch>`.
+
+The script still checks the SHA-256 of this file, so the file must be the exact release binary.
+The `.sig` file is for `self-update` and for your own checks.
+
+### Recovery
+When `self-update` cannot work (for example the kept binary is broken), download `start-proxy.sh` again:
+```sh
+curl -O https://raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh
+chmod +x start-proxy.sh
+```
+Your proxy container, the configuration file and the certificates stay as they are.
 
 ## Usage
 
@@ -121,10 +174,16 @@ After starting the proxy, you can open the [localhost](https://localhost) page i
 |-------------|----------------------------------------|
 | `list`      | List currently available vhost urls    |
 | `stop`      | Stop the proxy                         |
+| `status`    | Show whether the proxy runs. Exit code 0: runs. Exit code 3: does not run. Exit code 1: error. |
 | `update`    | Update the script and the proxy container |
+| `self-update` | Update the script and the launcher, but not the container |
+| `cert-install` | Install the proxy root CA in the system trust store. `--dry-run` only shows the steps. |
 | `uninstall` | Remove the proxy container and network |
 
 `update` keeps the ports of the current proxy, unless you give `-s` or `-i`.
+When the ports are in the [configuration file](#configuration-file), `update` applies the file.
+`update` pulls the new image first. It removes the old container only after the pull worked.
+`update` and `self-update` print `Script is up to date (version <v>).` when nothing is newer.
 
 #### Exposed ports:
 The proxy is by default available to local machine on port 80 and 443. You can change this with parameters.
@@ -139,6 +198,8 @@ The proxy is by default available to local machine on port 80 and 443. You can c
 | `-i`, `--insecure`  | Port for http               | 80 for docker and rootful podman, 8080 for rootless podman |
 | `-n`, `--network`   | Name of the proxy network   | proxy_network                            |
 | `-c`, `--container` | Name of the proxy container | dev-proxy                                |
+| `--engine`          | Container engine: `podman` or `docker` | The first engine with a reachable socket (Podman first) |
+| `--dry-run`         | With `cert-install`: show the steps, change nothing | |
 | `-h`, `--help`      | Show help                   |                                          |
 | `-v`, `--version`   | Show version                |                                          |
 
@@ -150,6 +211,34 @@ The proxy is by default available to local machine on port 80 and 443. You can c
 The script pulls the image only on the first start and on `update`. It does not update the image by itself.
 At start and after `list`, the script checks for a newer stable script and image, and prints a note when one exists.
 The image check is skipped when `DEV_PROXY_IMAGE` is set.
+
+#### Restart policy
+The proxy container has the restart policy `unless-stopped`. The engine starts it again after a reboot or a crash.
+A proxy that you stopped with `stop` stays stopped until you start it again.
+
+### Configuration file
+The launcher keeps its settings in `${XDG_CONFIG_HOME:-~/.config}/dev-proxy/config.yaml` (default `~/.config/dev-proxy/config.yaml`).
+It writes the file on the first setup. You can edit it. Example:
+```yaml
+engine: podman
+http_port: 8080
+https_port: 8443
+```
+
+| Key | Meaning |
+|---|---|
+| `engine` | `podman` or `docker` |
+| `host` | The engine endpoint. The launcher writes it only for rootful Podman, when a rootless Podman endpoint also exists |
+| `http_port` | Port for http |
+| `https_port` | Port for https |
+
+Rules:
+
+- A command-line option wins over the file (`-s`, `-i`, `--engine`).
+- An existing container always starts again with its own ports. When they differ from the options or from the file, the launcher prints a note.
+  To apply new ports, run `./start-proxy.sh update` (with `-s` and `-i`, or after you edit the file).
+- `update` applies the file.
+- When a proxy container exists already and there is no file (for example, you made it with an older script), the launcher reads the ports of the container and writes the file.
 
 
 ### SSL certificate
@@ -204,7 +293,6 @@ A pre-release script tells you when the matching stable release exists.
 
 ## Roadmap
  - add option to install as docker service
- - possibility to install certificate system-wide
 
 See the [open issues]() for a list of proposed features (and known issues).
 

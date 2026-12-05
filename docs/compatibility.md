@@ -5,7 +5,7 @@ Every change must therefore be backward compatible. This page lists what clients
 
 Clients:
 
-- **Public users** run only `start-proxy.sh` (Linux and macOS, Docker or Podman). A copy of the script, from version 1.1.1 on, checks the raw `master` URL and offers `update`, which replaces the script with whatever `master` serves.
+- **Public users** run only `start-proxy.sh` (Linux and macOS, Docker or Podman). A copy of the script, from version 1.1.1 on, checks the raw `master` URL and offers `update`, which replaces the script with whatever `master` serves. From version 1.4.0 on, `master` serves a small bootstrap that downloads and runs the Go launcher.
 - **Other launchers** may start the image without the script: through the engine API, with the same parameters as `start-proxy.sh`. They may run `/app/show-vhosts.sh --list` through exec without a TTY.
 - Clients run `dontfreakout/dev-proxy:latest` unless they choose another image.
 
@@ -59,17 +59,28 @@ Known differences that are accepted or not covered (also in the CHANGELOG):
 
 ## Script contract (`start-proxy.sh`)
 
-- The raw URL `https://raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh` stays valid and always serves a valid stable script.
-- The first `VERSION=` line holds the version. Old copies read it with `grep -m 1 "VERSION="`. On `master` it is a plain `X.Y.Z`.
-- The commands `list`, `stop`, `update` and `uninstall`, and the options `-s/--secure`, `-i/--insecure`, `-n/--network`, `-c/--container`, `-h/--help` and `-v/--version` keep working. New commands and options may be added.
-- The config folder `${XDG_CONFIG_HOME:-$HOME/.config}/dev-proxy/certs` stays.
+- The raw URL `https://raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh` stays valid and always serves a valid stable script. From version 1.4.0 on, it is the bootstrap: a bash file that downloads the Go launcher of its version, checks the SHA-256, test-runs it, caches it and runs it. It must pass `bash -n` and, on bash 3.2, `bash --posix -n`.
+- The first `VERSION=` line holds the version. Old copies read it with `grep -m 1 "VERSION="`. On `master` it is a plain `X.Y.Z`. The four `SHA256_<os>_<arch>=` lines follow it at once, in the order `linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64`.
+- The Go launcher keeps every command and option of bash 1.3.0: `list`, `stop`, `update` and `uninstall`, and `-s/--secure`, `-i/--insecure`, `-n/--network`, `-c/--container`, `-h/--help` and `-v/--version`, with their parse rules, defaults, messages and exit codes. `SECURE_PORT` and `INSECURE_PORT` in the environment count as given ports. New commands (`status`, `self-update`, `cert-install`) and options (`--engine`, `--dry-run`) were added.
+- The config folder `${XDG_CONFIG_HOME:-$HOME/.config}/dev-proxy/certs` stays. The launcher's settings file is `${XDG_CONFIG_HOME:-$HOME/.config}/dev-proxy/config.yaml`.
 - Default ports: 80 and 443 for Docker and rootful Podman, 8080 and 8443 for rootless Podman.
-- When `podman` and `docker` are both on `PATH`, the script prefers `podman`.
-- The script runs on bash 3.2 and BSD userland (macOS). It needs no GNU `getopt`, `perl` or `jq`.
-- The container run command keeps the exact argument order shown above.
-- `update` keeps the ports of the old container (`HTTP_PORT` and `HTTPS_PORT` of its environment), unless `-s`/`-i` or `SECURE_PORT`/`INSECURE_PORT` is given.
+- Engine choice: the launcher tries Podman first, by the sockets that it can reach (rootless and rootful Podman, then Docker, with the Docker context of the user). `--engine` and the `engine` key of the config file choose another engine.
+- The bootstrap runs on bash 3.2 and BSD userland (macOS). It needs no GNU `getopt`, `perl` or `jq`. The launcher binary needs macOS 13 or later, or Linux. Older systems use the bash script of version 1.3.0.
+- The container run command keeps the exact argument order shown above, plus the restart policy `unless-stopped`. A stopped proxy stays stopped.
+- `update` keeps the ports of the old container (`HTTP_PORT` and `HTTPS_PORT` of its environment), unless `-s`/`-i` or `SECURE_PORT`/`INSECURE_PORT` is given, or the config file says otherwise.
 - Hand-over contract: `update` downloads the script from `master` first. When it is a newer version, the old script runs `bash <new file> --prepare-update <original arguments>`, renames the new file over itself and starts it again with the same arguments and `DEV_PROXY_HANDOVER=1`. Therefore every `start-proxy.sh` on `master` must accept `--prepare-update` as the first argument, followed by the user's original arguments (it is handled before any other argument, so they never cause a usage error). The prepare run starts from a temporary file next to the script (`.start-proxy.XXXXXX`, mode 0600), so `$0` is not the user's script path. It may read the arguments, it never changes containers, networks or the script, and it exits with code 0 when ready. Every such script must also honor `DEV_PROXY_HANDOVER=1` (`update` skips its own download). A failed prepare prints `Could not prepare version <new>: kept version <own>.` and the update goes on with the old script.
 - The new script works with 1.2.x images that users already have. `DEV_PROXY_IMAGE` selects another image.
+
+### Accepted differences from bash 1.3.0
+
+These changes are intended:
+
+- A failed `stop` exits with code 1 (bash 1.3.0 exited with the engine's exit code).
+- The `list` footer shows the real ports of the container.
+- The launcher prints its own messages instead of the engine output lines (container ID, network ID).
+- `update` pulls the image before it removes the old container, so "Pulling image" comes first.
+- `update` and `self-update` print `Script is up to date (version <v>).` when nothing is newer.
+- Colors and styles appear only in a terminal.
 
 ## How old scripts react to a new image
 
@@ -98,7 +109,7 @@ Consequences:
 ## How it is tested
 
 Run the tests with `make test` (integration), `make test-unit`, `make diff-test` and `make lint`. See [CONTRIBUTING.md](../CONTRIBUTING.md).
-Integration cases are in `tests/cases/`. `tests/run.sh` runs `start_and_route` once for each script in `DP_SCRIPTS` (1.0.11, 1.0.14, 1.1.0, 1.2.9 and the new script, taken from git history) and every other case once.
+Go tests run with `make test-go` (`go test ./...`). Integration cases are in `tests/cases/`. `tests/run.sh` builds the launcher and runs `start_and_route` once for each script in `DP_SCRIPTS` (1.0.11, 1.0.14, 1.1.0, 1.2.9 and the new script, taken from git history) and every other case once.
 
 | Contract item | Test |
 |---|---|
@@ -119,10 +130,16 @@ Integration cases are in `tests/cases/`. `tests/run.sh` runs `start_and_route` o
 | `ROOTCA` rename (a root named `MyCa`: created, served, key not served, checked) | `tests/cases/certs_exposure.sh`, `tests/cases/root_ca.sh` (part 5) |
 | `LABEL version` | Only indirectly: `start_and_route` runs old scripts that read it, and `new_script_old_image.sh` checks the label of a 1.2.12 image. No test reads the label of the new image directly. |
 | Default entrypoint and command | `tests/cases/upstream_basics.sh` (checks that PID 1 runs `forego start -r`) |
-| Option parsing and command dispatch of the new script (bash 3.2 rules), update checks, port keeping of `update`, `--prepare-update`, hand-over and `DEV_PROXY_HANDOVER` | `tests/unit/test_start_proxy.sh` |
+| Option parsing and command dispatch (bash 1.3.0 rules), ports and setup questions, config file, engine discovery and choice, container run spec, update checks, port keeping of `update`, `status`, `cert-install`, `--prepare-update`, hand-over and `DEV_PROXY_HANDOVER`, `self-update` with checksums and signatures | Go packages: `internal/cli`, `internal/config`, `internal/setup`, `internal/engine`, `internal/proxy`, `internal/app`, `internal/update`, `internal/versions`, `internal/certinstall`, `internal/buildinfo` and `tools/sign`, `tools/keygen` (`go test ./...`). The fake engine is `internal/engine/enginetest`. |
+| Bootstrap: platform and checksum checks, cache, download errors and signals, no unverified run, `--prepare-update`, `DEV_PROXY_HANDOVER` | `tests/unit/test_bootstrap.sh` |
+| Launcher commands: `status` exit codes, `cert-install --dry-run`, `self-update` when nothing is newer | `tests/cases/launcher_commands.sh` |
+| First setup: no question without a terminal, port questions in a terminal, answers in the config file | `tests/cases/setup_questions.sh` |
+| A container made by another launcher (restart policy `unless-stopped`) is imported into the config file; other port options keep it and print a note | `tests/cases/config_import.sh` |
+| Direct upgrade from 1.2.9 (no bridge): the old script writes the bootstrap over itself, the next run downloads the launcher and imports the container | `tests/cases/direct_from_1_2_9.sh` |
+| Hand-over from bash 1.3.0 to the launcher: prepare, checksum check, same ports, restart policy; a wrong checksum keeps the old script | `tests/cases/handover_from_1_3_0.sh` |
 | Build-time edits to the upstream template fail loudly | `tests/unit/test_edit_template.sh` |
-| Version guard (`ci/check-version.sh`), tag guard (`ci/check-tags.sh`), release-branch guard (`ci/check-branch.sh`) and release flags (`ci/tag-flags.sh`) | `tests/unit/test_ci_checks.sh` |
+| Version guard (`ci/check-version.sh`, also `--bootstrap`), tag guard (`ci/check-tags.sh`), release-branch guard (`ci/check-branch.sh`), release flags (`ci/tag-flags.sh`), checksum writer (`ci/write-checksums.sh`), checksum check of the release binaries (`ci/check-checksums.sh`) and release notes (`ci/changelog-notes.sh`) | `tests/unit/test_ci_checks.sh` |
 | The unit test runner itself | `tests/unit/test_run.sh` |
 
-The integration tests replace the engine, `curl` and `ping` with shims (`tests/shims/`), so no test touches the real Docker Hub or `master`.
+The integration tests replace the engine, `curl` and `ping` with shims (`tests/shims/`), so no test touches the real Docker Hub or `master`. The Go tests use a fake engine and local servers.
 Not covered by a test: the first-start silent exit and the `list` behavior of old scripts (documented above), and the Docker-engine path and the ports 80 and 443 (these run in CI only).
