@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tag policy guard for CI.
 #
-#   ci/check-tags.sh REF < tags
+#   ci/check-tags.sh REF [--latest yes|no] [--dev yes|no] < tags
 #
 # Reads image tags (one per line or comma-separated) from stdin. REF is the
 # git tag, for example v1.3.0 or v1.3.0-dev.1. Fails when:
@@ -16,20 +16,38 @@
 # - REF is a stable release (vX.Y.Z) and the list has no
 #   docker.io/<name>/dev-proxy:X.Y.Z or no docker.io/<name>/dev-proxy:latest
 #   (old scripts pull latest from Docker Hub).
+# With --latest yes the stable rule above applies (it is the default). With
+# --latest no, no tag may end in :latest.
+# With --dev yes, the list must have ghcr.io/<name>/dev-proxy:dev. With
+# --dev no, no tag may end in :dev. Without --dev, :dev is not checked.
 # Prints the reason and exits 1 on failure.
 
 set -eu
 
-[ $# -eq 1 ] || {
-	echo "usage: $0 REF < tags" >&2
+usage() {
+	echo "usage: $0 REF [--latest yes|no] [--dev yes|no] < tags" >&2
 	exit 2
 }
+[ $# -ge 1 ] || usage
 ref=$1
+shift
+latest_mode=yes
+dev_mode=
+while [ $# -gt 0 ]; do
+	[ $# -ge 2 ] || usage
+	case "$1:$2" in
+	--latest:yes | --latest:no) latest_mode=$2 ;;
+	--dev:yes | --dev:no) dev_mode=$2 ;;
+	*) usage ;;
+	esac
+	shift 2
+done
 version=${ref#v}
 count=0
 bad=0
 hub_version=0
 hub_latest=0
+ghcr_dev=0
 
 complain() {
 	echo "check-tags: $1" >&2
@@ -66,6 +84,11 @@ while IFS= read -r line || [ -n "$line" ]; do
 			;;
 		esac
 		case "$tag" in
+		ghcr.io/*/dev-proxy:dev) ghcr_dev=1 ;;
+		esac
+		[ "$latest_mode" != no ] || [ "$suffix" != latest ] || complain "this release must not get :latest: $tag"
+		[ "$dev_mode" != no ] || [ "$suffix" != dev ] || complain "this release must not get :dev: $tag"
+		case "$tag" in
 		docker.io/*)
 			case "$suffix" in
 			latest) ;;
@@ -91,8 +114,9 @@ case "$ref" in
 *-*) ;;
 *)
 	[ "$hub_version" -eq 1 ] || complain "stable $ref needs the Docker Hub tag docker.io/<name>/dev-proxy:$version"
-	[ "$hub_latest" -eq 1 ] || complain "stable $ref needs the Docker Hub tag docker.io/<name>/dev-proxy:latest"
+	[ "$latest_mode" = no ] || [ "$hub_latest" -eq 1 ] || complain "stable $ref needs the Docker Hub tag docker.io/<name>/dev-proxy:latest"
 	;;
 esac
+[ "$dev_mode" != yes ] || [ "$ghcr_dev" -eq 1 ] || complain "$ref needs the tag ghcr.io/<name>/dev-proxy:dev"
 [ "$bad" -eq 0 ] || exit 1
 echo "check-tags: ok ($count tags for $ref)"

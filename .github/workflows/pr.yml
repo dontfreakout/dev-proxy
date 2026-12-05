@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [develop, master]
+    branches: [develop, master, 'release/**']
   push:
     branches: [master]
   workflow_call:
