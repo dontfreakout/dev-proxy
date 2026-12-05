@@ -232,11 +232,20 @@ func TestChoosePortsQuestionOnlyFirstSetupInTerminal(t *testing.T) {
 			t.Errorf("%+v: %+v %v", c, got, p.asked)
 		}
 	}
-	// With an option for HTTP only, the question still offers the pair; the option wins.
-	p := newPrompt()
-	got := ChoosePorts(PortInputs{Option: Ports{HTTP: 81}, FirstSetup: true, Interactive: true, Suggest: Ports{8081, 8444}, Default: Ports{80, 443}, Prompt: p})
-	if got != (Ports{81, 8444}) {
-		t.Errorf("%+v", got)
+	// A port from an option or the file means no question; the rest is the default.
+	for _, c := range []struct {
+		name      string
+		opt, file Ports
+		want      Ports
+	}{
+		{"option", Ports{HTTP: 81}, Ports{}, Ports{81, 443}},
+		{"file", Ports{}, Ports{HTTPS: 9443}, Ports{80, 9443}},
+	} {
+		p := newPrompt()
+		got := ChoosePorts(PortInputs{Option: c.opt, File: c.file, FirstSetup: true, Interactive: true, Suggest: Ports{8081, 8444}, Default: Ports{80, 443}, Prompt: p})
+		if got != c.want || len(p.asked) != 0 {
+			t.Errorf("%s: %+v %v", c.name, got, p.asked)
+		}
 	}
 }
 

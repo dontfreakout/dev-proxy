@@ -176,7 +176,8 @@ func ChoosePorts(in PortInputs) Ports {
 	if out.HTTP != 0 && out.HTTPS != 0 {
 		return out
 	}
-	if in.FirstSetup && in.Interactive && in.Prompt != nil {
+	given := in.Option != (Ports{}) || in.File != (Ports{}) || in.Container != nil
+	if in.FirstSetup && in.Interactive && in.Prompt != nil && !given {
 		answer, err := in.Prompt.Ports("Which ports should the proxy use on this computer?", in.Suggest)
 		if err != nil {
 			answer = in.Suggest
