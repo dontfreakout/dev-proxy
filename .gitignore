@@ -31,3 +31,6 @@ fabric.properties
 out
 gen
 /src/html/vhosts.json
+
+# Go launcher build output
+/build/
