@@ -130,7 +130,7 @@ func verify(files []string, keys []ed25519.PublicKey, stdout, stderr io.Writer) 
 	}
 	if failed > 0 {
 		fmt.Fprintf(stderr, "sign: %d of %d signatures do not verify with the release keys of internal/update/keys.go. "+
-			"The secret RELEASE_SIGNING_KEY must be the private key of primaryKeyHex (placeholder keys verify nothing). "+
+			"The secret RELEASE_SIGNING_KEY must be the private key of primaryKeyHex. "+
 			"Launchers of this version could not self-update from this release.\n", failed, len(files))
 		return 1
 	}

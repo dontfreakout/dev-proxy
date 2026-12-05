@@ -73,7 +73,7 @@ jobs:
           ls -l dist
       # The launchers of this version accept only signatures by the public keys of
       # internal/update/keys.go of this commit (update.PublicKeys, never the test-only
-      # key). A wrong secret, placeholder keys or a key rotation mistake fails here,
+      # key). A wrong secret or a key rotation mistake fails here,
       # before anything is published.
       - name: Check the signatures with the release keys of keys.go
         env:

@@ -50,19 +50,34 @@ func TestOnCurveHelper(t *testing.T) {
 	}
 }
 
-// The placeholder keys are 32 bytes that are not a curve point, so no
-// signature verifies with them (a small-order point would accept forged
-// signatures).
-func TestPlaceholderKeyNeverVerifies(t *testing.T) {
-	k, err := hex.DecodeString(placeholderKeyHex)
-	if err != nil || len(k) != ed25519.PublicKeySize {
-		t.Fatalf("placeholder: %d bytes, %v", len(k), err)
+// placeholderKeyHex is 32 bytes that are not a curve point: a key for tests
+// that need a key which verifies nothing.
+const placeholderKeyHex = "dededededededededededededededededededededededededededededededede"
+
+// Both built-in keys are 32-byte ED25519 public keys (curve points, not
+// small-order points), they differ, and a random signature does not verify.
+func TestBuiltInKeysAreRealKeys(t *testing.T) {
+	if primaryKeyHex == backupKeyHex {
+		t.Fatal("the primary and the backup key are the same")
 	}
-	if onCurve(k) {
-		t.Fatal("the placeholder is a curve point")
-	}
-	if ed25519.Verify(k, []byte("data"), make([]byte, ed25519.SignatureSize)) {
-		t.Error("the placeholder verified a signature")
+	for name, hx := range map[string]string{"primary": primaryKeyHex, "backup": backupKeyHex} {
+		k, err := parseKey(hx)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(k) != ed25519.PublicKeySize || !onCurve(k) {
+			t.Errorf("%s: not a 32-byte curve point", name)
+		}
+		for _, small := range [][]byte{make([]byte, 32), append([]byte{1}, make([]byte, 31)...)} {
+			if string(k) == string(small) {
+				t.Errorf("%s: a small-order point", name)
+			}
+		}
+		sig := make([]byte, ed25519.SignatureSize)
+		_, _ = rand.Read(sig)
+		if ed25519.Verify(k, []byte("data"), sig) {
+			t.Errorf("%s: a random signature verified", name)
+		}
 	}
 }
 

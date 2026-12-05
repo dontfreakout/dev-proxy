@@ -175,9 +175,8 @@ func TestVerifyRejectsBadSignatures(t *testing.T) {
 	}
 }
 
-// Placeholder keys (keys.go before the maintainer puts the real keys in)
-// verify nothing: the release must fail.
-func TestVerifyFailsWithPlaceholderKeys(t *testing.T) {
+// Keys that verify nothing: the release must fail.
+func TestVerifyFailsWithKeysThatVerifyNothing(t *testing.T) {
 	placeholder := ed25519.PublicKey(bytes.Repeat([]byte{0xde}, ed25519.PublicKeySize))
 	useKeys(t, placeholder, placeholder)
 	_, seed := newSeed(t)
@@ -190,8 +189,8 @@ func TestVerifyFailsWithPlaceholderKeys(t *testing.T) {
 }
 
 // Without a test override, -verify uses update.PublicKeys of this commit:
-// the built-in release keys only, never the test-only extra key. Today
-// these are placeholders, so a fresh signature fails.
+// the built-in release keys only, never the test-only extra key. A
+// fresh signature by a throwaway key fails.
 func TestVerifyUsesTheBuiltInKeys(t *testing.T) {
 	if got := releaseKeys(); len(got) != len(update.PublicKeys) || !got[0].Equal(update.PublicKeys[0]) || !got[1].Equal(update.PublicKeys[1]) {
 		t.Fatalf("release keys %x, want update.PublicKeys", got)

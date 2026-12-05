@@ -142,7 +142,7 @@ Stable 1.4.0 replaces the bash script on `master` with the bootstrap. Before ste
 
 The release workflow (`.github/workflows/release.yml`) has these jobs: `guard`, `tests`, `binaries` and `publish`.
 `binaries` builds the four launcher binaries, compares their SHA-256 with the lines of `start-proxy.sh`, signs each one (`go run ./tools/sign -key-env RELEASE_SIGNING_KEY`) and writes `SHA256SUMS`.
-Then it checks each signature with the public keys of `internal/update/keys.go` of the tagged commit (`go run ./tools/sign -verify`), as the launcher's `self-update` does. A wrong secret, placeholder keys or a mistake in a key rotation fails the job before anything is published.
+Then it checks each signature with the public keys of `internal/update/keys.go` of the tagged commit (`go run ./tools/sign -verify`), as the launcher's `self-update` does. A wrong secret or a mistake in a key rotation fails the job before anything is published.
 `publish` pushes the images and then runs `gh release create`. A tag with `-` makes a pre-release. The notes come from the `## X.Y.Z` section of `CHANGELOG.md` (`ci/changelog-notes.sh`), so the section must exist.
 The assets are `dev-proxy-linux-amd64`, `dev-proxy-linux-arm64`, `dev-proxy-darwin-amd64`, `dev-proxy-darwin-arm64`, a `.sig` file for each, `SHA256SUMS` and `start-proxy.sh`.
 Only `publish` has `contents: write`.
@@ -151,7 +151,7 @@ Only `publish` has `contents: write`.
 
 The launcher's `self-update` accepts a binary only with a valid ED25519 signature. The public keys are in `internal/update/keys.go`: a primary key and a backup key.
 
-- The private primary key is the GitHub secret `RELEASE_SIGNING_KEY`. The release fails when the secret is empty, or when its signatures do not verify with the public keys in `keys.go` (also while `keys.go` has the placeholder keys).
+- The private primary key is the GitHub secret `RELEASE_SIGNING_KEY`. The release fails when the secret is empty, or when its signatures do not verify with the public keys in `keys.go`.
 - The private backup key stays offline (not on GitHub, not on a build machine).
 
 Create a key pair with `go run ./tools/keygen`. It prints the private key (base64) and the public key. Run it twice, once for each key.

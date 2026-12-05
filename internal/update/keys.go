@@ -15,20 +15,10 @@ import (
 // either key is accepted. Rule: primaryKeyHex is always the key whose
 // private part is in the secret. After a recovery the old backup becomes
 // the primary key, so the constants are swapped (see CONTRIBUTING.md).
-//
-// PLACEHOLDERS: the maintainer creates the two key pairs with
-// "go run ./tools/keygen" before the first release with self-update, and
-// puts the public keys here. Until then both constants hold
-// placeholderKeyHex, which no signature verifies.
 const (
-	primaryKeyHex = placeholderKeyHex // PLACEHOLDER: not a release key
-	backupKeyHex  = placeholderKeyHex // PLACEHOLDER: not a release key
+	primaryKeyHex = "de706be516f9e83f32c73a2ea365ccdfb3b749d1e4b66a0ea57b752a410d0975"
+	backupKeyHex  = "d1cdae347d493c723804a9130e1bcd25bc197930da0ef4c8a32d389e41d08e5d"
 )
-
-// placeholderKeyHex is 32 bytes that are not a point of the curve:
-// ed25519.Verify rejects every signature for it. (A small-order point,
-// such as 32 zero bytes, would accept forged signatures.)
-const placeholderKeyHex = "dededededededededededededededededededededededededededededededede"
 
 // PublicKeys are the release keys built into the launcher: primary, then
 // backup.
