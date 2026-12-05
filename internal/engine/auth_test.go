@@ -153,6 +153,38 @@ func TestRegistryAuthPodmanAuthJSON(t *testing.T) {
 	}
 }
 
+func TestRegistryAuthPodmanRegistryAuthFile(t *testing.T) {
+	home := t.TempDir()
+	xdg := t.TempDir()
+	custom := filepath.Join(t.TempDir(), "my-auth.json")
+	sys := fakeEnv(home, map[string]string{"XDG_RUNTIME_DIR": xdg, "REGISTRY_AUTH_FILE": custom})
+	writeFile(t, filepath.Join(xdg, "containers", "auth.json"),
+		`{"auths":{"ghcr.io":{"auth":"`+b64("run:r")+`"}}}`)
+	writeFile(t, custom, `{"auths":{"ghcr.io":{"auth":"`+b64("custom:c")+`"}}}`)
+	got := decodeAuth(t, RegistryAuth("ghcr.io/o/a", Podman, sys))
+	if got["username"] != "custom" {
+		t.Errorf("REGISTRY_AUTH_FILE must come first: got %v", got)
+	}
+	// Docker kind ignores the variable.
+	if a := RegistryAuth("ghcr.io/o/a", Docker, sys); a != "" {
+		t.Errorf("docker kind read REGISTRY_AUTH_FILE: %q", a)
+	}
+}
+
+func TestRegistryAuthPodmanXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	xcfg := t.TempDir()
+	sys := fakeEnv(home, map[string]string{"XDG_CONFIG_HOME": xcfg})
+	writeFile(t, filepath.Join(home, ".config", "containers", "auth.json"),
+		`{"auths":{"ghcr.io":{"auth":"`+b64("home:h")+`"}}}`)
+	writeFile(t, filepath.Join(xcfg, "containers", "auth.json"),
+		`{"auths":{"ghcr.io":{"auth":"`+b64("xdg:x")+`"}}}`)
+	got := decodeAuth(t, RegistryAuth("ghcr.io/o/a", Podman, sys))
+	if got["username"] != "xdg" {
+		t.Errorf("XDG_CONFIG_HOME must replace ~/.config: got %v", got)
+	}
+}
+
 func TestRegistryAuthAnonymousOnError(t *testing.T) {
 	home := t.TempDir()
 	sys := fakeEnv(home, nil)

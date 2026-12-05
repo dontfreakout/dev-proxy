@@ -54,10 +54,19 @@ func registryKey(image string) string {
 func authFiles(kind Kind, sys System) []string {
 	var files []string
 	if kind == Podman {
+		// Podman order: REGISTRY_AUTH_FILE, then the runtime dir, then the
+		// config dir, then (below) the Docker config.
+		if f := sys.Getenv("REGISTRY_AUTH_FILE"); f != "" {
+			files = append(files, f)
+		}
 		if x := sys.Getenv("XDG_RUNTIME_DIR"); x != "" {
 			files = append(files, filepath.Join(x, "containers", "auth.json"))
 		}
-		files = append(files, filepath.Join(sys.Home, ".config", "containers", "auth.json"))
+		cfg := sys.Getenv("XDG_CONFIG_HOME")
+		if cfg == "" {
+			cfg = filepath.Join(sys.Home, ".config")
+		}
+		files = append(files, filepath.Join(cfg, "containers", "auth.json"))
 	}
 	dir := sys.Getenv("DOCKER_CONFIG")
 	if dir == "" {
