@@ -33,6 +33,7 @@
     <li>
       <a href="#usage">Usage</a>
       <ul>
+        <li><a href="#engine-choice">Engine choice</a></li>
         <li><a href="#configuration-file">Configuration file</a></li>
         <li><a href="#ssl-certificate">SSL certificate</a></li>
         <li><a href="#root-ca-expired">Root CA expired</a></li>
@@ -193,7 +194,7 @@ After starting the proxy, you can open the [localhost](https://localhost) page i
 
 `update` keeps the ports of the current proxy, unless you give `-s` or `-i`.
 When the ports are in the [configuration file](#configuration-file), `update` applies the file.
-`update` pulls the new image first. It removes the old container only after the pull worked.
+`update` pulls the new image first. A failed pull (for example when you are offline) is only a warning: `update` then removes the old container and creates the new one with the image that your engine has already.
 `update` and `self-update` print `Script is up to date (version <v>).` when nothing is newer.
 
 #### Exposed ports:
@@ -209,7 +210,7 @@ The proxy is by default available to local machine on port 80 and 443. You can c
 | `-i`, `--insecure`  | Port for http               | 80 for docker and rootful podman, 8080 for rootless podman |
 | `-n`, `--network`   | Name of the proxy network   | proxy_network                            |
 | `-c`, `--container` | Name of the proxy container | dev-proxy                                |
-| `--engine`          | Container engine: `podman` or `docker` | The first engine with a reachable socket (Podman first) |
+| `--engine`          | Container engine: `podman` or `docker` | See [Engine choice](#engine-choice) |
 | `--dry-run`         | With `cert-install`: show the steps, change nothing | |
 | `-h`, `--help`      | Show help                   |                                          |
 | `-v`, `--version`   | Show version                |                                          |
@@ -223,9 +224,27 @@ The script pulls the image only on the first start and on `update`. It does not 
 At start and after `list`, the script checks for a newer stable script and image, and prints a note when one exists.
 The image check is skipped when `DEV_PROXY_IMAGE` is set.
 
+#### Engine choice
+The launcher chooses the engine in this order:
+
+1. `--engine podman|docker`, else the `engine` or the `host` of the [configuration file](#configuration-file). The launcher then uses only that engine.
+   When it does not answer, `start` and `update` in a terminal ask which engine to use. Else the launcher stops with an error.
+2. Else the engine that has the proxy container already. When more than one engine has it: Podman.
+3. Else the engines that answer. When only one answers, the launcher uses it.
+   When more than one answers on the first setup in a terminal, the launcher asks which one to use and saves the answer in the configuration file.
+   Without a terminal, it uses Podman (the rootless socket when it exists).
+
+When an engine answers but the launcher cannot check it for the container (for example, its API is too old), and no other engine has the container, the launcher stops with an error.
+That engine can hold your proxy. Choose the engine with `--engine`, or set `engine` in the configuration file.
+
 #### Restart policy
-The proxy container has the restart policy `unless-stopped`. The engine starts it again after a reboot or a crash.
-A proxy that you stopped with `stop` stays stopped until you start it again.
+The proxy container has the restart policy `unless-stopped`. A proxy that you stopped with `stop` stays stopped until you start it again.
+
+- Docker starts the container again after a crash, and after a reboot when the Docker engine starts (Docker Desktop: when you start Docker Desktop).
+- Podman starts the container again after a crash. After a reboot, Podman starts it only when the `podman-restart.service` unit is enabled.
+  For rootless Podman, run `systemctl --user enable podman-restart.service`. To start the proxy at boot, before you log in, also run `loginctl enable-linger "$USER"`.
+  For rootful Podman, run `sudo systemctl enable podman-restart.service`.
+  Use a recent Podman: in older versions, this unit does not start containers with the policy `unless-stopped`.
 
 ### Configuration file
 The launcher keeps its settings in `${XDG_CONFIG_HOME:-~/.config}/dev-proxy/config.yaml` (default `~/.config/dev-proxy/config.yaml`).
@@ -238,14 +257,22 @@ https_port: 8443
 
 | Key | Meaning |
 |---|---|
-| `engine` | `podman` or `docker` |
-| `host` | The engine endpoint. The launcher writes it only for rootful Podman, when a rootless Podman endpoint also exists |
+| `engine` | `podman` or `docker`. `docker` is the endpoint that the `docker` command uses (`DOCKER_HOST`, else the Docker context) |
+| `host` | One engine endpoint, a `unix://` socket (for example `unix:///run/podman/podman.sock`). See below |
 | `http_port` | Port for http |
 | `https_port` | Port for https |
+
+The `host` key pins one endpoint. It wins over `DOCKER_HOST` and the Docker context.
+The socket can be in any folder. The launcher gets the kind of engine (Podman or Docker) from the answer of the socket, so `host` works without `engine` too.
+`--engine` for another engine than the `engine` of the file ignores `host`.
+When the socket does not answer, the launcher never uses another engine by itself: it stops with an error that names the file and the socket (in a terminal, it asks).
+The launcher writes `host` only for rootful Podman, when a rootless Podman endpoint also exists. You can set it by hand.
 
 Rules:
 
 - A command-line option wins over the file (`-s`, `-i`, `--engine`).
+- The ports of the file apply only to the default container and network (`dev-proxy` and `proxy_network`).
+  A run with `-c` or `-n` for another container or network does not use the ports of the file, and never writes the file.
 - An existing container always starts again with its own ports. When they differ from the options or from the file, the launcher prints a note.
   To apply new ports, run `./start-proxy.sh update` (with `-s` and `-i`, or after you edit the file).
 - `update` applies the file.

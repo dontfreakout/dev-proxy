@@ -62,9 +62,11 @@ The version is in two places, and they must be equal:
 `ci/check-version.sh` checks this. Old script copies read the version with `grep -m 1 "VERSION="`, so keep the first `VERSION=` line unchanged in form and add no earlier line with `VERSION=`.
 
 The four `SHA256_<os>_<arch>=` lines right after the `VERSION=` line hold the SHA-256 of the four release binaries.
-Run `make release-checksums` after every version change, and after every change to Go code or to `go.mod`.
-It builds the four binaries (`make release-binaries`: `-trimpath`, `-buildvcs=false`, the exact `toolchain` of `go.mod`, `CGO_ENABLED=0`) into `build/release` and writes the sums.
-`ci/check-version.sh --bootstrap` checks the lines. The release workflow builds the binaries again with the same make target and fails when one sum differs (`ci/check-checksums.sh`).
+The release commit writes them: run `make release-checksums` after the version change of a release or pre-release. Run it again only to repair the sums of a release commit.
+Between releases the sums are stale by design: a change to Go code or to `go.mod` does not update them.
+`make release-checksums` builds the four binaries (`make release-binaries`: `-trimpath`, `-buildvcs=false`, the exact `toolchain` of `go.mod`, `CGO_ENABLED=0`) into `build/release` and writes the sums.
+`ci/check-version.sh --bootstrap` checks the lines. The pull request workflow builds the binaries on every pull request, and compares the sums only when the pull request changes the `VERSION=` line or a `SHA256_` line (`ci/check-checksums.sh --if-changed`).
+The release workflow builds the binaries again with the same make target and fails when one sum differs (`ci/check-checksums.sh`).
 
 ## Which commits to tag
 
@@ -99,7 +101,7 @@ Push one release tag at a time. Wait until its workflow has finished before you 
 
 ## Cut a release
 
-Keep this order. The images must exist before the script reaches `master`.
+Keep this order. The images and the GitHub release with the four binaries must exist before the script reaches `master`.
 
 1. Make the release commit: plain `X.Y.Z` in both versions, `make release-checksums`, and the CHANGELOG entry (`## X.Y.Z`). It reaches `develop` through a pull request.
 2. Tag the release commit and push the tag:
@@ -108,17 +110,39 @@ Keep this order. The images must exist before the script reaches `master`.
    git push origin vX.Y.Z
    ```
 3. Wait for the release workflow. It pushes `X.Y.Z` to Docker Hub and GHCR, and then creates the GitHub release with the launcher binaries. `latest` (Docker Hub and GHCR) goes only to the highest stable version, and GHCR `:dev` goes only to the highest version of all tags, stable or pre-release (`ci/tag-flags.sh` computes both).
-4. Only then publish the script, as a fast-forward of `master` to the tagged commit. Do this only for the highest stable version (`^{commit}` makes this work for an annotated tag too):
+4. Check the published binaries. The script downloads the four binaries of the GitHub release and compares them with the `SHA256_` lines of `start-proxy.sh` at the tag:
+   ```sh
+   git fetch --tags
+   ci/check-release-assets.sh vX.Y.Z
+   ```
+   Go on only when it prints `check-release-assets: ok`.
+5. Only then publish the script, as a fast-forward of `master` to the tagged commit. Do this only for the highest stable version (`^{commit}` makes this work for an annotated tag too):
    ```sh
    git push origin 'vX.Y.Z^{commit}:refs/heads/master'
    ```
 
-Never merge to `master` before the images exist. Never push to `master` in any way other than a fast-forward.
+Never merge to `master` before the images and the GitHub release with the four binaries exist. Never push to `master` in any way other than a fast-forward.
+
+### First stable release of the launcher (1.4.0)
+
+Stable 1.4.0 replaces the bash script on `master` with the bootstrap. Before step 5 of "Cut a release", also do these checks:
+
+1. Wait window: stable 1.3.0 (the bridge) must be on `master` for at least the agreed time before stable 1.4.0. The spec proposes 4 weeks.
+   During this time, scripts from 1.1.1 on show "Script is out of date", and `update` installs 1.3.0. The longer the window, the more users take the bridge path.
+2. Manual check on macOS, with the system bash 3.2 and a proxy that stable 1.3.0 started:
+   - The hand-over from 1.3.0 to the launcher with `sh`. `master` still serves 1.3.0, so make a test copy of the 1.3.0 script that reads the tag instead of `master`, and run `update` with it:
+     ```sh
+     sed 's#/master/start-proxy.sh#/vX.Y.Z/start-proxy.sh#' start-proxy.sh > start-proxy-check.sh
+     sh start-proxy-check.sh update
+     ```
+     The update must hand over to the launcher: `start-proxy-check.sh` is now the bootstrap, and the proxy runs on the same ports.
+   - The bootstrap from stdin: `curl -fsSL https://raw.githubusercontent.com/dontfreakout/dev-proxy/vX.Y.Z/start-proxy.sh | bash -s -- status` must download the launcher and show the status (exit code 0).
 
 ### Release assets
 
 The release workflow (`.github/workflows/release.yml`) has these jobs: `guard`, `tests`, `binaries` and `publish`.
 `binaries` builds the four launcher binaries, compares their SHA-256 with the lines of `start-proxy.sh`, signs each one (`go run ./tools/sign -key-env RELEASE_SIGNING_KEY`) and writes `SHA256SUMS`.
+Then it checks each signature with the public keys of `internal/update/keys.go` of the tagged commit (`go run ./tools/sign -verify`), as the launcher's `self-update` does. A wrong secret, placeholder keys or a mistake in a key rotation fails the job before anything is published.
 `publish` pushes the images and then runs `gh release create`. A tag with `-` makes a pre-release. The notes come from the `## X.Y.Z` section of `CHANGELOG.md` (`ci/changelog-notes.sh`), so the section must exist.
 The assets are `dev-proxy-linux-amd64`, `dev-proxy-linux-arm64`, `dev-proxy-darwin-amd64`, `dev-proxy-darwin-arm64`, a `.sig` file for each, `SHA256SUMS` and `start-proxy.sh`.
 Only `publish` has `contents: write`.
@@ -127,7 +151,7 @@ Only `publish` has `contents: write`.
 
 The launcher's `self-update` accepts a binary only with a valid ED25519 signature. The public keys are in `internal/update/keys.go`: a primary key and a backup key.
 
-- The private primary key is the GitHub secret `RELEASE_SIGNING_KEY`. The release fails when the secret is empty.
+- The private primary key is the GitHub secret `RELEASE_SIGNING_KEY`. The release fails when the secret is empty, or when its signatures do not verify with the public keys in `keys.go` (also while `keys.go` has the placeholder keys).
 - The private backup key stays offline (not on GitHub, not on a build machine).
 
 Create a key pair with `go run ./tools/keygen`. It prints the private key (base64) and the public key. Run it twice, once for each key.
