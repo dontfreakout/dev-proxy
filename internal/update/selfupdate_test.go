@@ -330,8 +330,42 @@ func TestSelfUpdateDevOlderThanStable(t *testing.T) {
 	}
 }
 
+// serveMarker makes the release binary of v a stand-in that creates a
+// marker file in a temp folder when it runs, and then answers --version
+// correctly. It returns the binary and the marker path. The tests of the
+// failed checks prove with it that an unverified binary never runs.
+func (f *fixture) serveMarker(v string) ([]byte, string) {
+	marker := filepath.Join(f.t.TempDir(), "binary-ran")
+	bin := []byte("#!/bin/sh\ntouch '" + marker + "'\necho \"dev-proxy version " + v + "\"\n")
+	f.release(v, bin)
+	return bin, marker
+}
+
+func assertNotRun(t *testing.T, name, marker string) {
+	t.Helper()
+	if _, err := os.Stat(marker); err == nil {
+		t.Errorf("%s: the unverified binary ran", name)
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+// The positive control of the marker: a verified marker binary runs (the
+// test run) and creates its marker.
+func TestSelfUpdateMarkerBinaryRunsWhenVerified(t *testing.T) {
+	f := newFixture(t, "1.5.0")
+	_, marker := f.serveMarker("1.5.0")
+	if res, err := f.run("1.4.0"); err != nil || !res.Installed {
+		t.Fatalf("%+v %v; stderr %q", res, err, f.err.String())
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the verified marker binary did not run: %v", err)
+	}
+}
+
 func TestSelfUpdateChecksumMismatchKeepsFiles(t *testing.T) {
 	f := newFixture(t, "1.5.0")
+	_, marker := f.serveMarker("1.5.0")
 	if err := os.MkdirAll(f.cache, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -348,30 +382,28 @@ func TestSelfUpdateChecksumMismatchKeepsFiles(t *testing.T) {
 	if !strings.Contains(f.err.String(), "SHA-256") {
 		t.Errorf("stderr does not name the checksum: %q", f.err.String())
 	}
+	assertNotRun(t, "checksum mismatch", marker)
 }
 
 func TestSelfUpdateBadSignatureKeepsFiles(t *testing.T) {
 	_, otherPriv := newKey(t)
-	bin := fakeBinary("1.5.0")
-	for name, sig := range map[string][]byte{
-		"untrusted key":     sigFile(otherPriv, bin),
-		"other data signed": nil, // set below with the trusted key
-		"garbage":           []byte("bm90IGEgc2lnbmF0dXJl\n"),
-		"two signatures":    nil,
+	for name, sigOf := range map[string]func(f *fixture, bin []byte) []byte{
+		"untrusted key":     func(_ *fixture, bin []byte) []byte { return sigFile(otherPriv, bin) },
+		"other data signed": func(f *fixture, _ []byte) []byte { return sigFile(f.priv, []byte("other bytes")) },
+		"garbage":           func(*fixture, []byte) []byte { return []byte("bm90IGEgc2lnbmF0dXJl\n") },
+		"two signatures": func(f *fixture, bin []byte) []byte {
+			return append(sigFile(otherPriv, bin), sigFile(f.priv, bin)...)
+		},
 	} {
 		f := newFixture(t, "1.5.0")
-		switch name {
-		case "other data signed":
-			sig = sigFile(f.priv, []byte("other bytes"))
-		case "two signatures":
-			sig = append(sigFile(otherPriv, bin), sigFile(f.priv, bin)...)
-		}
-		f.set("/download/v1.5.0/"+asset()+".sig", sig)
+		bin, marker := f.serveMarker("1.5.0")
+		f.set("/download/v1.5.0/"+asset()+".sig", sigOf(f, bin))
 		res, err := f.run("1.4.0")
 		if err == nil || res.Installed {
 			t.Errorf("%s: %+v %v", name, res, err)
 		}
 		f.assertKept("1.4.0")
+		assertNotRun(t, name, marker)
 	}
 }
 
@@ -387,11 +419,13 @@ func TestSelfUpdateBackupKeyAccepted(t *testing.T) {
 	// release keys; with the placeholders alone nothing verifies.
 	placeholder, _ := hex.DecodeString(placeholderKeyHex)
 	f = newFixture(t, "1.5.0")
+	_, marker := f.serveMarker("1.5.0")
 	trust(t, placeholder, placeholder)
 	if res, err := f.run("1.4.0"); err == nil || res.Installed {
 		t.Errorf("placeholders verified: %+v %v", res, err)
 	}
 	f.assertKept("1.4.0")
+	assertNotRun(t, "placeholder keys", marker)
 	extraKeyHex = hex.EncodeToString(f.pub)
 	if res, err := f.run("1.4.0"); err != nil || !res.Installed {
 		t.Errorf("test build key: %+v %v; stderr %q", res, err, f.err.String())
@@ -401,12 +435,14 @@ func TestSelfUpdateBackupKeyAccepted(t *testing.T) {
 func TestSelfUpdateUnsignedRejected(t *testing.T) {
 	for name, sig := range map[string][]byte{"no .sig file": nil, "empty .sig file": {}, "blank .sig file": []byte("\n")} {
 		f := newFixture(t, "1.5.0")
+		_, marker := f.serveMarker("1.5.0")
 		f.set("/download/v1.5.0/"+asset()+".sig", sig)
 		res, err := f.run("1.4.0")
 		if err == nil || res.Installed {
 			t.Errorf("%s: %+v %v", name, res, err)
 		}
 		f.assertKept("1.4.0")
+		assertNotRun(t, name, marker)
 	}
 }
 
