@@ -6,15 +6,17 @@ Pre-release. It is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:dev`), see [CON
 - Base image updated to nginx-proxy 1.11.8 (Debian 13, nginx 1.31.10, docker-gen 0.18.0). The upstream template is kept, with a dev-proxy override (`/app/dev-proxy.tmpl`) and three checked one-line edits. The build fails when an edit does not apply.
 - New `DEV_PROXY_IMAGE` environment variable for `start-proxy.sh`: runs another image, for example `DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:dev ./start-proxy.sh`
 - New root CAs are valid for 10 years (was 1024 days)
-- Expiring and expired root CAs are reported: in the container log, and by `start-proxy.sh` at start. An external root (for example a company CA) is reported as managed elsewhere. The README has the renewal steps.
+- Expiring and expired root CAs are reported: in the container log, and by `start-proxy.sh` at start. An external root (for example a company CA) is reported as managed elsewhere. The warnings name the root's real file name when `ROOTCA` renames it. The README has the renewal steps.
 - Added tests (`tests/`, `make test`, `make diff-test`), CI guard scripts (`ci/`) and pull request and release workflows. Pre-releases go to GHCR only. Docker Hub receives only `X.Y.Z` and `latest`.
 - Added `docs/compatibility.md` and `CONTRIBUTING.md`
 ### Bug fixes
 Image:
 - `/certs/` serves only the root certificate (`RootCa.crt`). `.key`, `.pem`, `.srl`, other files and missing paths return 404. Before, a key could be downloaded when its file mode allowed it, and a missing path returned the vhost page.
 - nginx reloads when the last app stops, and `/vhosts.json` is `[]` when there are no vhosts (before, `show-vhosts.sh --json` printed `{}` and exited with code 1)
+- On a start with no apps, the vhost page answers at once. In 1.2.12 the notify script failed with zero vhosts, so nginx kept its start configuration (port 80 only) until the first app started.
 - Fixed a stale shared certificate after containers start in quick succession. `shared.crt` and `shared.key` are now replaced by new files, runs of the notify script are serialized, and `ssl_object_cache_inheritable off` is set. The files are owned by root, with mode 0644 and 0600, when the container writes them. Owner and mode changes made on the host are lost when the certificate is made again.
-- A failed openssl step keeps the old certificate pair
+- A failed openssl step keeps the old certificate pair. When the new certificate cannot replace the old one, the old key comes back, so the live key and certificate always match.
+- A failed write of `/vhosts.json` is reported: the notify script still reloads nginx and exits with code 1.
 - The vhost page works offline: it uses the local Tailwind file instead of the CDN
 - `/app/show-vhosts.sh --json` no longer runs `{}` as a command
 

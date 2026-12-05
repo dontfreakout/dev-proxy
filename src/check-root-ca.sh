@@ -1,15 +1,17 @@
 #!/bin/sh
 # Prints one line about the root CA ($ROOTCA, default RootCa) in the certs
 # folder and exits 0:
-#   status=<ok|expiring|expired|missing> owner=<dev-proxy|external> not_after=<date>
+#   status=<ok|expiring|expired|missing> owner=<dev-proxy|external> name=<root> not_after=<date>
+# name is the root's file name without extension ($ROOTCA, default RootCa).
 # owner=dev-proxy: dev-proxy made the root (subject CN Local-Dev-Root-CA).
 # expiring: ends within 30 days. A root that is missing or cannot be read
 # prints status=missing owner=external not_after=unknown.
 
-CRT="/etc/nginx/certs/${ROOTCA:-RootCa}.crt"
+NAME=${ROOTCA:-RootCa}
+CRT="/etc/nginx/certs/$NAME.crt"
 
 if ! not_after=$(openssl x509 -in "$CRT" -noout -enddate 2>/dev/null); then
-    echo "status=missing owner=external not_after=unknown"
+    echo "status=missing owner=external name=$NAME not_after=unknown"
     exit 0
 fi
 not_after=${not_after#notAfter=}
@@ -30,5 +32,5 @@ else
     status=expired
 fi
 
-echo "status=$status owner=$owner not_after=$not_after"
+echo "status=$status owner=$owner name=$NAME not_after=$not_after"
 exit 0

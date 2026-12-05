@@ -194,20 +194,28 @@ _update_script() {
 # The check runs in the container (the host user may not own the files);
 # images 1.2.x have no check script, and then this prints nothing.
 _warn_root_ca() {
-	local line state
+	local line state name
 	line=$($RUNNER exec "$CONTAINER_NAME" /app/check-root-ca.sh 2>/dev/null) || return 0
 	case "$line" in
 	*"status=expired "*) state="has expired on ${line##*not_after=}" ;;
 	*"status=expiring "*) state="expires on ${line##*not_after=}" ;;
 	*) return 0 ;;
 	esac
+	# The root's file name (ROOTCA in the container, default RootCa).
+	name=RootCa
+	case "$line" in
+	*" name="*)
+		name=${line#* name=}
+		name=${name%% *}
+		;;
+	esac
 	case "$line" in
 	*"owner=dev-proxy "*)
-		echo "WARNING: the dev-proxy root CA $CONFIG_DIR/certs/RootCa.crt $state." >&2
-		echo "To renew it: stop the proxy ($0 stop), delete RootCa.* in $CONFIG_DIR/certs, start the proxy ($0), and import the new RootCa.crt into your browsers and systems." >&2
+		echo "WARNING: the dev-proxy root CA $CONFIG_DIR/certs/$name.crt $state." >&2
+		echo "To renew it: stop the proxy ($0 stop), delete $name.* in $CONFIG_DIR/certs, start the proxy ($0), and import the new $name.crt into your browsers and systems." >&2
 		;;
 	*)
-		echo "WARNING: the root CA $CONFIG_DIR/certs/RootCa.crt $state. It is managed outside dev-proxy: renew it there." >&2
+		echo "WARNING: the root CA $CONFIG_DIR/certs/$name.crt $state. It is managed outside dev-proxy: renew it there." >&2
 		;;
 	esac
 }

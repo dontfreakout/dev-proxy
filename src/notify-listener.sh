@@ -29,7 +29,11 @@ fi
 
 # Through a temporary file, so the vhost page never reads a partial file.
 if /app/show-vhosts.sh --json >"$VHOSTS_JSON.tmp"; then
-    mv -f "$VHOSTS_JSON.tmp" "$VHOSTS_JSON"
+    if ! mv -f "$VHOSTS_JSON.tmp" "$VHOSTS_JSON"; then
+        echo "notify-listener.sh: could not replace $VHOSTS_JSON, it is not changed" >&2
+        rm -f "$VHOSTS_JSON.tmp"
+        status=1
+    fi
 else
     echo "notify-listener.sh: show-vhosts.sh --json failed, $VHOSTS_JSON not changed" >&2
     rm -f "$VHOSTS_JSON.tmp"

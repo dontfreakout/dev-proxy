@@ -84,17 +84,34 @@ _generate_shared_cert() {
   # on by default since 1.27.4) keeps a certificate from the last reload when
   # the inode and the modification time (in seconds) of its file did not
   # change, so a cp into the old file in the same second is not loaded.
-  # Nothing is installed unless every step before succeeded, and a failed
-  # copy never leaves a new key with an old certificate.
+  # Nothing is installed unless every step before succeeded. The pair is
+  # replaced key first; when the certificate then cannot be replaced, the old
+  # key comes back from a copy (a copy, not a hard link: some bind mounts, for
+  # example on Docker Desktop, may not support links), so nginx never gets a
+  # new key with an old certificate.
   crt_tmp="${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.crt.tmp"
   key_tmp="${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.key.tmp"
+  key_old="${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.key.old"
+  key_dst="${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.key"
+  crt_dst="${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.crt"
+  rm -f "$key_old"
   if cp "${LOCALHOST_CERT_PATH}.crt" "$crt_tmp" &&
      cp "${LOCALHOST_CERT_PATH}.key" "$key_tmp" &&
-     mv -f "$key_tmp" "${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.key" &&
-     mv -f "$crt_tmp" "${SERVER_CERT_DIR}/${LOCALHOST_CERT_NAME}.crt"; then
-    return 0
+     { [ ! -e "$key_dst" ] || cp -p "$key_dst" "$key_old"; } &&
+     mv -f "$key_tmp" "$key_dst"; then
+    if mv -f "$crt_tmp" "$crt_dst"; then
+      rm -f "$key_old"
+      return 0
+    fi
+    # The certificate was not replaced: restore the key that belongs to it.
+    if [ -e "$key_old" ]; then
+      mv -f "$key_old" "$key_dst" ||
+        echo "auto-cert.sh: could not restore $key_dst; the key and the certificate do not match" >&2
+    else
+      rm -f "$key_dst"
+    fi
   fi
-  rm -f "$crt_tmp" "$key_tmp"
+  rm -f "$crt_tmp" "$key_tmp" "$key_old"
   return 1
 }
 

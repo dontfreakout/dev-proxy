@@ -1049,6 +1049,25 @@ test_root_ca_warning_external_root() {
 	assert_not_contains "$out" "dev-proxy root CA" "no renewal steps"
 }
 
+# A root renamed with ROOTCA in the container: the warning names its files.
+test_root_ca_warning_uses_root_name() {
+	local out status
+	_load
+	_stub_engine docker
+	RUNNER=docker CONTAINER_NAME=dp-unit-proxy
+	export STUB_EXEC_OUTPUT="status=expiring owner=dev-proxy name=MyCa not_after=Dec  9 12:00:00 2026 GMT"
+	_run _warn_root_ca
+	assert_eq 0 "$status" "exit code"
+	assert_contains "$out" "WARNING: the dev-proxy root CA $CONFIG_DIR/certs/MyCa.crt expires on Dec  9 12:00:00 2026 GMT." "warning names the renamed root"
+	assert_contains "$out" "delete MyCa.* in $CONFIG_DIR/certs" "renewal steps: renamed files"
+	assert_contains "$out" "import the new MyCa.crt" "renewal steps: renamed import"
+	assert_not_contains "$out" "RootCa" "no default name"
+
+	export STUB_EXEC_OUTPUT="status=expired owner=external name=MyCa not_after=Jan  1 00:00:00 2026 GMT"
+	_run _warn_root_ca
+	assert_contains "$out" "WARNING: the root CA $CONFIG_DIR/certs/MyCa.crt has expired on Jan  1 00:00:00 2026 GMT." "external warning names the renamed root"
+}
+
 # Images 1.2.x have no check script: no output at all.
 test_root_ca_silent_when_ok_or_old_image() {
 	local out status
