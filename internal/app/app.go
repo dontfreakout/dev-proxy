@@ -301,15 +301,12 @@ func (r *runner) proxyCommand(ctx context.Context, inv cli.Invocation) int {
 	case "uninstall":
 		err = p.Uninstall(ctx)
 	case "update":
-		// The new container gets a freshly pulled image (Start pulls for a
-		// missing container).
+		// The new container gets a freshly pulled image. Update pulls
+		// before it removes the old container and network.
 		if configured {
 			r.save(cfgPath, fileFor(ep, found, ports, file))
 		}
-		if err = p.Uninstall(ctx); err == nil {
-			err = p.Start(ctx)
-		}
-		if err == nil {
+		if err = p.Update(ctx); err == nil {
 			p.WarnRootCA(ctx)
 		}
 	default: // start

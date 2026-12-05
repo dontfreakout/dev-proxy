@@ -53,6 +53,24 @@ func (p *Proxy) container(ctx context.Context) (engine.Container, bool, error) {
 // container (with a pull first), starts a stopped container, or reports a
 // running one. Only a new container pulls the image.
 func (p *Proxy) Start(ctx context.Context) error {
+	return p.ensure(ctx, true)
+}
+
+// Update replaces the container and the network with new ones from a
+// freshly pulled image. The pull comes first, so a slow, interrupted or
+// failed pull leaves the old proxy running (bash 1.3.0 removed first). A
+// failed pull is only a warning: the new container then uses the local
+// image. A failed stop keeps the old container.
+func (p *Proxy) Update(ctx context.Context) error {
+	p.Pull(ctx)
+	if err := p.Uninstall(ctx); err != nil {
+		return err
+	}
+	return p.ensure(ctx, false)
+}
+
+// ensure runs Start; pull says whether a new container pulls the image.
+func (p *Proxy) ensure(ctx context.Context, pull bool) error {
 	name, network := p.S.Container, p.S.Network
 	ok, err := p.Client.NetworkExists(ctx, network)
 	if err != nil {
@@ -72,7 +90,9 @@ func (p *Proxy) Start(ctx context.Context) error {
 	switch {
 	case !exists:
 		fmt.Fprintf(p.Out, "Container %s not found. Creating...\n", name)
-		p.Pull(ctx)
+		if pull {
+			p.Pull(ctx)
+		}
 		if err := p.Client.Create(ctx, Spec(p.S)); err != nil {
 			return fmt.Errorf("cannot create the container %s: %w", name, err)
 		}

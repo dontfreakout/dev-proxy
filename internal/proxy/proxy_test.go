@@ -225,6 +225,105 @@ func TestPullLogsRealPull(t *testing.T) {
 	}
 }
 
+// "update" pulls before it removes anything: a slow, interrupted or failed
+// pull leaves the old proxy running. Exactly one pull.
+func TestUpdatePullsBeforeRemovingTheContainer(t *testing.T) {
+	x := newFixture()
+	x.running()
+	if err := x.p.Update(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := x.fake.Recorded()
+	want := []string{
+		"pull dontfreakout/dev-proxy:latest",
+		"stop dp-unit-proxy",
+		"remove dp-unit-proxy",
+		"network remove dp_unit_net",
+		"network create dp_unit_net",
+		"create dp-unit-proxy",
+		"start dp-unit-proxy",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("calls:\n got %q\nwant %q", got, want)
+	}
+	pulls, pullAt, removeAt := 0, -1, -1
+	for i, c := range got {
+		switch {
+		case strings.HasPrefix(c, "pull "):
+			pulls++
+			pullAt = i
+		case c == "remove dp-unit-proxy" && removeAt < 0:
+			removeAt = i
+		}
+	}
+	if pulls != 1 || pullAt < 0 || removeAt < 0 || pullAt > removeAt {
+		t.Errorf("want one pull before the remove: %d pulls, pull at %d, remove at %d", pulls, pullAt, removeAt)
+	}
+	wantOut := []string{
+		"Pulling image dontfreakout/dev-proxy:latest",
+		"Stopping container dp-unit-proxy",
+		"Removing container dp-unit-proxy",
+		"Removing network dp_unit_net",
+		"Network dp_unit_net not found. Creating...",
+		"Container dp-unit-proxy not found. Creating...",
+	}
+	if got := lines(x.out.String()); !reflect.DeepEqual(got, wantOut) {
+		t.Errorf("output:\n got %q\nwant %q", got, wantOut)
+	}
+	c := x.fake.Containers["dp-unit-proxy"]
+	if c.State != "running" || c.Env["HTTPS_PORT"] != "8443" {
+		t.Errorf("new container %+v", c)
+	}
+}
+
+// A failed pull is only the warning: the container is replaced from the
+// local image.
+func TestUpdateFailedPullIsWarning(t *testing.T) {
+	x := newFixture()
+	x.running()
+	x.fake.Errors["pull"] = errors.New("network is unreachable")
+	if err := x.p.Update(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(x.err.String(), "Could not pull dontfreakout/dev-proxy:latest: using the local image.\n") {
+		t.Errorf("stderr %q", x.err.String())
+	}
+	if x.fake.Containers["dp-unit-proxy"].State != "running" {
+		t.Errorf("container not replaced; calls %q", x.fake.Recorded())
+	}
+}
+
+// A failed stop keeps the old container (after the pull), and creates nothing.
+func TestUpdateFailedStopKeepsContainer(t *testing.T) {
+	x := newFixture()
+	x.running()
+	x.fake.Errors["stop"] = errors.New("timeout")
+	if err := x.p.Update(context.Background()); !errors.Is(err, ErrReported) {
+		t.Fatalf("error %v", err)
+	}
+	want := []string{"pull dontfreakout/dev-proxy:latest", "stop dp-unit-proxy"}
+	if got := x.fake.Recorded(); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+}
+
+// Without an old container, "update" creates one, with one pull.
+func TestUpdateWithoutContainer(t *testing.T) {
+	x := newFixture()
+	if err := x.p.Update(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"pull dontfreakout/dev-proxy:latest",
+		"network create dp_unit_net",
+		"create dp-unit-proxy",
+		"start dp-unit-proxy",
+	}
+	if got := x.fake.Recorded(); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls %q, want %q", got, want)
+	}
+}
+
 func TestStopMissingContainerDoesNothing(t *testing.T) {
 	x := newFixture()
 	if err := x.p.Stop(context.Background()); err != nil {

@@ -388,12 +388,13 @@ func TestAppUpdateKeepsPortsWithoutOptions(t *testing.T) {
 	if code := h.run("update", "-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 0 {
 		t.Fatalf("exit %d; stderr %q", code, h.err.String())
 	}
+	// The pull comes first: a failed or slow pull leaves the old proxy running.
 	want := []string{
+		"pull dontfreakout/dev-proxy:latest",
 		"stop dp-unit-proxy",
 		"remove dp-unit-proxy",
 		"network remove dp_unit_net",
 		"network create dp_unit_net",
-		"pull dontfreakout/dev-proxy:latest",
 		"create dp-unit-proxy",
 		"start dp-unit-proxy",
 		"exec dp-unit-proxy /app/check-root-ca.sh",
