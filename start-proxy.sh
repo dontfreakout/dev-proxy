@@ -324,8 +324,39 @@ _init() {
 	mkdir -p "$CONFIG_DIR/certs"
 }
 
+# Prints the value of the variable <NAME> from the environment of the
+# container (nothing when the container or the variable is missing).
+_container_env_value() { # <NAME>
+	local line
+	while IFS= read -r line; do
+		case "$line" in
+		"$1="*)
+			echo "${line#"$1="}"
+			return 0
+			;;
+		esac
+	done < <($RUNNER inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER_NAME" 2>/dev/null)
+	return 0
+}
+
+# "update" removes the container, so a port that no option or variable gave
+# comes from the old container. The value stays as it is (no number check).
+_keep_container_ports() {
+	local value
+	_container_exists || return 0
+	if [ -z "$SECURE_PORT_GIVEN" ]; then
+		value=$(_container_env_value HTTPS_PORT)
+		SECURE_PORT=${value:-$SECURE_PORT}
+	fi
+	if [ -z "$INSECURE_PORT_GIVEN" ]; then
+		value=$(_container_env_value HTTP_PORT)
+		INSECURE_PORT=${value:-$INSECURE_PORT}
+	fi
+}
+
 # The new container gets a freshly pulled image (see _start).
 _update() {
+	_keep_container_ports
 	_uninstall
 	_update_script
 	_start
@@ -482,6 +513,9 @@ _parse_args() {
 # commands that stop or replace the proxy.
 main() {
 	_parse_args "$@"
+	# A port counts as given when an option or the environment set it.
+	SECURE_PORT_GIVEN=${SECURE_PORT:+1}
+	INSECURE_PORT_GIVEN=${INSECURE_PORT:+1}
 	_init
 
 	case "$COMMAND" in

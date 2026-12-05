@@ -29,6 +29,7 @@ _load() {
 	PATH=$UNIT_TMP/bin
 	export ENGINE_LOG=$UNIT_TMP/engine.log CURL_LOG=$UNIT_TMP/curl.log
 	: >"$ENGINE_LOG"
+	rm -f "$ENGINE_LOG.removed"
 	: >"$CURL_LOG"
 
 	export XDG_CONFIG_HOME=$UNIT_TMP/config
@@ -64,8 +65,11 @@ _stub() { # <name>
 
 # Engine stub <name> (podman or docker). It logs the arguments of every call
 # (one line) in $ENGINE_LOG. Its state comes from exported variables:
-#   STUB_CONTAINER     empty: no container; else its state (running, exited)
+#   STUB_CONTAINER     empty: no container; else its state (running, exited);
+#                      the container is gone after "rm"
 #   STUB_LABEL         version label of the container (default 1.2.12)
+#   STUB_ENV           environment of the container (lines NAME=value),
+#                      the answer to "inspect" of .Config.Env
 #   STUB_NETWORK       empty: no network
 #   STUB_EXEC_OUTPUT   output of "exec"
 #   STUB_EXEC_ERROR    error output (stderr) of "exec"
@@ -79,13 +83,14 @@ _stub_engine() { # <name>
 echo "$*" >>"$ENGINE_LOG"
 case "$1" in
 inspect | container)
-	if [ -z "${STUB_CONTAINER-}" ]; then
+	if [ -z "${STUB_CONTAINER-}" ] || [ -e "$ENGINE_LOG.removed" ]; then
 		echo "Error: no such container" >&2
 		exit 125
 	fi
 	case "$*" in
 	*State.Status*) echo "$STUB_CONTAINER" ;;
 	*Labels.version*) echo "${STUB_LABEL:-1.2.12}" ;;
+	*.Config.Env*) [ -z "${STUB_ENV-}" ] || echo "$STUB_ENV" ;;
 	esac
 	;;
 network)
@@ -98,6 +103,9 @@ exec)
 	[ -z "${STUB_EXEC_ERROR-}" ] || echo "$STUB_EXEC_ERROR" >&2
 	[ -z "${STUB_EXEC_OUTPUT-}" ] || echo "$STUB_EXEC_OUTPUT"
 	exit "${STUB_EXEC_STATUS:-0}"
+	;;
+rm)
+	: >"$ENGINE_LOG.removed"
 	;;
 stop)
 	[ -z "${STUB_STOP_ERROR-}" ] || echo "$STUB_STOP_ERROR" >&2
@@ -550,6 +558,78 @@ test_update_pulls_once_and_replaces_script() {
 	[ "$pull" -gt 0 ] && [ "$run" -gt "$pull" ] ||
 		fail "pull (line $pull) must come before run (line $run): $(cat "$ENGINE_LOG")"
 	echo "ok: pull before run"
+}
+
+# "update" keeps the ports of the old container when no option or variable
+# gives them. The new script of an old container needs no hand-over here:
+# the master script has version 1.2.12.
+_update_ports_setup() {
+	_load
+	_stub_engine "${1:-docker}"
+	_stub_curl
+	_check_socket() { :; }
+	export STUB_CONTAINER=running STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.2.12'
+}
+
+test_update_keeps_container_ports() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=$'HTTP_PORT=18080\nHTTPS_PORT=18443\nAUTOCERT=shared'
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 18080:18080 -p 18443:18443 -e HTTP_PORT=18080 -e HTTPS_PORT=18443" "ports of the old container"
+}
+
+test_update_keeps_raw_port_value() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=$'HTTP_PORT=080\nHTTPS_PORT=443'
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 080:080" "raw value in -p"
+	assert_contains "$(cat "$ENGINE_LOG")" "-e HTTP_PORT=080" "raw value in -e"
+}
+
+test_update_option_wins_over_container_port() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=$'HTTP_PORT=18080\nHTTPS_PORT=18443'
+	_run main update -c dp-unit-proxy -n dp_unit_net -s 9443
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 18080:18080 -p 9443:9443" "option for one port, container for the other"
+}
+
+test_update_env_port_counts_as_given() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=$'HTTP_PORT=18080\nHTTPS_PORT=18443'
+	export SECURE_PORT=7443
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 7443:7443" "the variable wins"
+}
+
+test_update_without_port_env_uses_defaults() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=AUTOCERT=shared
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 80:80 -p 443:443" "default ports"
+}
+
+test_start_ignores_container_ports() {
+	local out status
+	_load
+	_stub_engine docker
+	_stub_curl
+	_check_socket() { :; }
+	_check_for_updates() { :; }
+	export STUB_ENV=$'HTTP_PORT=18080\nHTTPS_PORT=18443'
+	_run main start -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_not_contains "$(cat "$ENGINE_LOG")" ".Config.Env" "no read of the container environment"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 80:80 -p 443:443" "default ports"
 }
 
 # A failed download keeps the old script, and the image update goes on.

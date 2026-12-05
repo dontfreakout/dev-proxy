@@ -112,6 +112,7 @@ Integration cases are in `tests/cases/`. `tests/run.sh` runs `start_and_route` o
 | A failed replacement of the shared certificate restores the old key; a failed write of `/vhosts.json` still reloads nginx and fails the notify script | `tests/cases/publish_failures.sh` |
 | New script with a 1.2.12 image and `DEV_PROXY_IMAGE`, no Docker Hub check for a custom image | `tests/cases/new_script_old_image.sh` |
 | Upgrade path: script 1.2.9 runs `update` while `master` serves the new script | `tests/cases/update_path.sh` |
+| `update` without `-s`/`-i` keeps the ports of the old container, and the proxy works on them | `tests/cases/update_keeps_ports.sh` |
 | Headers to apps, status codes and redirects compared with the 1.2.12 image, on the same requests | `tests/diff/run.sh` (requests in `tests/diff/requests.txt`, accepted differences in `tests/diff/accepted.txt`, empty today) |
 | `ROOTCA` rename (a root named `MyCa`: created, served, key not served, checked) | `tests/cases/certs_exposure.sh`, `tests/cases/root_ca.sh` (part 5) |
 | `LABEL version` | Only indirectly: `start_and_route` runs old scripts that read it, and `new_script_old_image.sh` checks the label of a 1.2.12 image. No test reads the label of the new image directly. |
