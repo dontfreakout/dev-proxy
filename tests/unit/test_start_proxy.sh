@@ -692,7 +692,7 @@ _handover_setup() { # <version> [prepare status]
 	STUB_BODY=$(_handover_body "$@")
 	export STUB_BODY
 	_check_socket() { :; }
-	_handover() { echo "DEV_PROXY_HANDOVER=1 ${MAIN_ARGS[*]}" >"$UNIT_TMP/handover"; }
+	_handover() { echo "DEV_PROXY_HANDOVER=1 ${MAIN_ARGS[*]+"${MAIN_ARGS[*]}"}" >"$UNIT_TMP/handover"; }
 }
 
 test_prepare_update_option_exits_zero() {
