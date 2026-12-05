@@ -16,6 +16,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/dontfreakout/dev-proxy/internal/buildinfo"
+	"github.com/dontfreakout/dev-proxy/internal/certinstall"
 	"github.com/dontfreakout/dev-proxy/internal/cli"
 	"github.com/dontfreakout/dev-proxy/internal/config"
 	"github.com/dontfreakout/dev-proxy/internal/engine"
@@ -68,6 +69,9 @@ type Env struct {
 	// self-update in "update" (update.Handover). It returns only on a
 	// failure. nil: update.Handover.
 	Handover func(script string, args, env []string) error
+	// Cert is the system that cert-install changes and reads. nil:
+	// certinstall.OSSystem.
+	Cert *certinstall.System
 }
 
 // OSEnv returns the Env of the real system.
@@ -134,6 +138,8 @@ func Run(ctx context.Context, args []string, env Env) int {
 	case "start", "list", "stop", "uninstall", "status":
 	case "self-update":
 		return r.selfUpdate(ctx)
+	case "cert-install":
+		return r.certInstall(ctx, inv)
 	case "update":
 		if env.BeforeUpdate != nil {
 			if code, done := env.BeforeUpdate(ctx, args); done {
@@ -618,4 +624,80 @@ func selfUpdateFirst(env Env) func(ctx context.Context, args []string) (int, boo
 		}
 		return 0, true // only a fake hand-over returns
 	}
+}
+
+// defaultRootCA is the root CA name when the container does not tell it.
+const defaultRootCA = "RootCa"
+
+// certInstall is the "cert-install" command. It reads the root CA name from
+// the container (when one exists), then trusts <certs>/<name>.crt in the
+// system trust store and in the NSS databases of the browsers. It creates
+// nothing, writes no config file, and asks no question.
+func (r *runner) certInstall(ctx context.Context, inv cli.Invocation) int {
+	env := r.env
+	cfgPath := config.Path(env.Getenv, env.Home)
+	name := r.rootCAName(ctx, inv, cfgPath)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return r.fail(fmt.Errorf("the root CA name %q of the container is not valid", name))
+	}
+	crt := filepath.Join(filepath.Dir(cfgPath), "certs", name+".crt")
+	if _, err := os.Stat(crt); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(env.Stderr, "The root CA %s does not exist yet. Start the proxy first (%s).\n", crt, env.Script)
+			return 1
+		}
+		return r.fail(fmt.Errorf("cannot read %s: %w", crt, err))
+	}
+	sys := env.Cert
+	if sys == nil {
+		s := certinstall.OSSystem(runtime.GOOS)
+		sys = &s
+	}
+	if err := certinstall.Install(*sys, crt, name, certinstall.NSSDatabases(env.Home), inv.DryRun, env.Stdout); err != nil {
+		return r.fail(err)
+	}
+	return 0
+}
+
+// rootCAName returns the ROOTCA of the container, or RootCa. The engine is
+// chosen as in the other commands that create nothing, but no question is
+// asked and no error stops the command: without an engine the name is RootCa.
+func (r *runner) rootCAName(ctx context.Context, inv cli.Invocation, cfgPath string) string {
+	env := r.env
+	name := inv.Container
+	if name == "" {
+		name, _ = defaultNames(testhooks.FromEnv(env.Getenv))
+	}
+	file, _, err := config.Load(cfgPath)
+	if err != nil {
+		return defaultRootCA
+	}
+	conns := &connections{connect: env.Connect}
+	defer conns.close()
+	found, attempts := env.Discover(ctx)
+	var withContainer []engine.Endpoint
+	if inv.Engine == "" && file.Engine == "" && len(found) > 1 {
+		withContainer = conns.having(ctx, found, name)
+	}
+	ep, err := setup.ChooseEngine(setup.EngineInputs{
+		Option:        inv.Engine,
+		FileEngine:    file.Engine,
+		FileHost:      file.Host,
+		ConfigPath:    cfgPath,
+		WithContainer: withContainer,
+		Found:         found,
+		Attempts:      attempts,
+	})
+	if err != nil {
+		return defaultRootCA
+	}
+	client, err := conns.get(ctx, ep)
+	if err != nil {
+		return defaultRootCA
+	}
+	c, ok, err := client.Container(ctx, name)
+	if err != nil || !ok || c.Env["ROOTCA"] == "" {
+		return defaultRootCA
+	}
+	return c.Env["ROOTCA"]
 }

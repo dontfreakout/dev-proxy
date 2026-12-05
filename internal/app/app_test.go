@@ -3,13 +3,19 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,8 +27,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dontfreakout/dev-proxy/internal/buildinfo"
+	"github.com/dontfreakout/dev-proxy/internal/certinstall"
 	"github.com/dontfreakout/dev-proxy/internal/config"
 	"github.com/dontfreakout/dev-proxy/internal/engine"
 	"github.com/dontfreakout/dev-proxy/internal/engine/enginetest"
@@ -58,6 +66,8 @@ type harness struct {
 	selfUpdate  bool
 	handovers   []handoverCall
 	handoverErr error
+	// cert is the fake system of cert-install. It never runs a real command.
+	cert *fakeCert
 
 	mu   sync.Mutex
 	hits []string // paths asked from the release server
@@ -131,6 +141,10 @@ func (h *harness) run(args ...string) int {
 			return h.handoverErr
 		},
 	}
+	if h.cert == nil {
+		h.cert = newFakeCert(certinstall.OSInfo{GOOS: "linux", ID: "debian"})
+	}
+	env.Cert = h.cert.system()
 	if h.prompt != nil {
 		env.Prompt = h.prompt
 	}
@@ -1337,5 +1351,257 @@ func TestPrepareUpdateChangesNothing(t *testing.T) {
 		if len(h.prompt.asked) != 0 || h.out.Len() != 0 {
 			t.Errorf("%q: questions %q, stdout %q", args, h.prompt.asked, h.out.String())
 		}
+	}
+}
+
+// fakeCert is the system of cert-install in tests: it records the commands
+// and has files in memory.
+type fakeCert struct {
+	os     certinstall.OSInfo
+	tools  map[string]bool
+	files  map[string][]byte
+	output map[string]string // by the command words joined with a space
+	failOn string            // a command (joined) that fails
+	ran    []string          // commands that change something
+	read   []string          // read-only commands
+}
+
+func newFakeCert(o certinstall.OSInfo) *fakeCert {
+	return &fakeCert{os: o, tools: map[string]bool{}, files: map[string][]byte{}, output: map[string]string{}}
+}
+
+func (f *fakeCert) system() *certinstall.System {
+	return &certinstall.System{
+		OS:  f.os,
+		Has: func(n string) bool { return f.tools[n] },
+		ReadFile: func(p string) ([]byte, error) {
+			if d, ok := f.files[p]; ok {
+				return d, nil
+			}
+			return os.ReadFile(p) // only the temp certs folder of the test
+		},
+		Output: func(c []string) ([]byte, error) {
+			j := strings.Join(c, " ")
+			f.read = append(f.read, j)
+			if o, ok := f.output[j]; ok {
+				return []byte(o), nil
+			}
+			return nil, errors.New("exit status 1")
+		},
+		Run: func(c []string) error {
+			j := strings.Join(c, " ")
+			f.ran = append(f.ran, j)
+			if j == f.failOn {
+				return errors.New("exit status 1")
+			}
+			return nil
+		},
+	}
+}
+
+// writeRootCA writes a self-signed certificate as <certs>/<name>.crt.
+func (h *harness) writeRootCA(name string) []byte {
+	h.t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: name},
+		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.MkdirAll(h.certsDir(), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.certsDir(), name+".crt"), data, 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	return data
+}
+
+func TestCertInstallMissingRootMessage(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("cert-install"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	want := "The root CA " + filepath.Join(h.certsDir(), "RootCa.crt") + " does not exist yet. Start the proxy first (" + script + ").\n"
+	if h.err.String() != want {
+		t.Errorf("got %q, want %q", h.err.String(), want)
+	}
+	if len(h.cert.ran) != 0 {
+		t.Errorf("ran %v", h.cert.ran)
+	}
+}
+
+func TestCertInstallDebianRunsSudo(t *testing.T) {
+	h := newHarness(t)
+	h.writeRootCA("RootCa")
+	if code := h.run("cert-install"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	crt := filepath.Join(h.certsDir(), "RootCa.crt")
+	want := []string{
+		"sudo install -m 0644 " + crt + " /usr/local/share/ca-certificates/dev-proxy-RootCa.crt",
+		"sudo update-ca-certificates",
+	}
+	if !reflect.DeepEqual(h.cert.ran, want) {
+		t.Errorf("ran %v", h.cert.ran)
+	}
+	if !strings.Contains(h.out.String(), "$ sudo update-ca-certificates") {
+		t.Errorf("out %q", h.out.String())
+	}
+}
+
+func TestCertInstallUsesRootName(t *testing.T) {
+	h := newHarness(t)
+	h.writeRootCA("MyRoot")
+	c := container("dev-proxy", "running", "80", "443")
+	c.Env["ROOTCA"] = "MyRoot"
+	h.fake().Containers["dev-proxy"] = c
+	h.writeConfig(config.File{})
+	if code := h.run("cert-install", "--dry-run"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if !strings.Contains(h.out.String(), "dev-proxy-MyRoot.crt") || !strings.Contains(h.out.String(), "MyRoot.crt") {
+		t.Errorf("out %q", h.out.String())
+	}
+	if len(h.cert.ran) != 0 {
+		t.Errorf("dry run ran %v", h.cert.ran)
+	}
+	// Reads are not recorded: any recorded call would be a change.
+	if got := h.fake().Recorded(); len(got) != 0 {
+		t.Errorf("engine calls %v", got)
+	}
+}
+
+func TestCertInstallNoEngineUsesDefaultName(t *testing.T) {
+	h := newHarness(t)
+	h.found = nil
+	h.writeRootCA("RootCa")
+	if code := h.run("cert-install", "--dry-run"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if !strings.Contains(h.out.String(), "dev-proxy-RootCa.crt") {
+		t.Errorf("out %q", h.out.String())
+	}
+}
+
+func TestCertInstallCreatesAndWritesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.interactive = true
+	h.prompt = &fakePrompt{}
+	h.writeRootCA("RootCa")
+	if code := h.run("cert-install", "--dry-run"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if _, ok := h.readConfig(); ok {
+		t.Error("cert-install wrote the config file")
+	}
+	if got := h.fake().Recorded(); len(got) != 0 {
+		t.Errorf("engine calls %v", got)
+	}
+	if len(h.prompt.asked) != 0 {
+		t.Errorf("asked %v", h.prompt.asked)
+	}
+}
+
+func TestCertInstallAlreadyInstalledSkips(t *testing.T) {
+	h := newHarness(t)
+	data := h.writeRootCA("RootCa")
+	h.cert = newFakeCert(certinstall.OSInfo{GOOS: "linux", ID: "fedora"})
+	h.cert.files["/etc/pki/ca-trust/source/anchors/dev-proxy-RootCa.crt"] = data
+	if code := h.run("cert-install"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if len(h.cert.ran) != 0 || !strings.Contains(h.out.String(), "already in the system trust store") {
+		t.Errorf("ran %v, out %q", h.cert.ran, h.out.String())
+	}
+	// A different file at the anchor path is replaced.
+	h.cert.files["/etc/pki/ca-trust/source/anchors/dev-proxy-RootCa.crt"] = []byte("old")
+	if code := h.run("cert-install"); code != 0 || len(h.cert.ran) != 2 || h.cert.ran[1] != "sudo update-ca-trust" {
+		t.Errorf("exit %d, ran %v", code, h.cert.ran)
+	}
+}
+
+func TestCertInstallMacOSSkipsByFingerprint(t *testing.T) {
+	h := newHarness(t)
+	data := h.writeRootCA("RootCa")
+	fp, err := certinstall.Fingerprint(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.cert = newFakeCert(certinstall.OSInfo{GOOS: "darwin"})
+	h.cert.output["security find-certificate -a -Z /Library/Keychains/System.keychain"] = "SHA-256 hash: " + fp + "\n"
+	if code := h.run("cert-install"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if len(h.cert.ran) != 0 || !strings.Contains(h.out.String(), "already") {
+		t.Errorf("ran %v, out %q", h.cert.ran, h.out.String())
+	}
+	delete(h.cert.output, "security find-certificate -a -Z /Library/Keychains/System.keychain")
+	if code := h.run("cert-install", "--dry-run"); code != 0 || !strings.Contains(h.out.String(), "$ sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain") {
+		t.Errorf("exit %d, out %q", code, h.out.String())
+	}
+}
+
+func TestCertInstallNSS(t *testing.T) {
+	h := newHarness(t)
+	h.writeRootCA("RootCa")
+	for _, rel := range []string{".pki/nssdb", ".mozilla/firefox/a.default"} {
+		dir := filepath.Join(h.home, rel)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cert9.db"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Without certutil: one note.
+	if code := h.run("cert-install", "--dry-run"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if n := strings.Count(h.out.String(), "'certutil' is not installed"); n != 1 || strings.Contains(h.out.String(), "$ certutil") {
+		t.Errorf("out %q", h.out.String())
+	}
+	// With certutil: one database has the nickname already.
+	h.cert.tools["certutil"] = true
+	done := filepath.Join(h.home, ".pki/nssdb")
+	h.cert.output["certutil -L -d sql:"+done+" -n dev-proxy RootCa"] = "dev-proxy RootCa C,,\n"
+	if code := h.run("cert-install"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	var certutils []string
+	for _, c := range h.cert.ran {
+		if strings.HasPrefix(c, "certutil -A") {
+			certutils = append(certutils, c)
+		}
+	}
+	if len(certutils) != 1 || !strings.Contains(certutils[0], "sql:"+filepath.Join(h.home, ".mozilla/firefox/a.default")) || strings.HasPrefix(certutils[0], "sudo") {
+		t.Errorf("certutil steps %v", certutils)
+	}
+}
+
+func TestCertInstallFailureStopsAtFirstStep(t *testing.T) {
+	h := newHarness(t)
+	h.writeRootCA("RootCa")
+	h.cert = newFakeCert(certinstall.OSInfo{GOOS: "linux", ID: "debian"})
+	h.cert.failOn = "sudo install -m 0644 " + filepath.Join(h.certsDir(), "RootCa.crt") + " /usr/local/share/ca-certificates/dev-proxy-RootCa.crt"
+	if code := h.run("cert-install"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if len(h.cert.ran) != 1 || !strings.Contains(h.err.String(), "failed") {
+		t.Errorf("ran %v, err %q", h.cert.ran, h.err.String())
+	}
+}
+
+func TestCertInstallUnknownLinuxNamesID(t *testing.T) {
+	h := newHarness(t)
+	h.writeRootCA("RootCa")
+	h.cert = newFakeCert(certinstall.OSInfo{GOOS: "linux", ID: "void"})
+	if code := h.run("cert-install"); code != 1 || !strings.Contains(h.err.String(), `ID="void"`) {
+		t.Errorf("exit, err %q", h.err.String())
 	}
 }
