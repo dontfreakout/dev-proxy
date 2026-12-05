@@ -54,6 +54,9 @@ type System struct {
 	EvalSymlinks func(string) (string, error)
 	Readlink     func(string) (string, error)
 	Ping         func(ctx context.Context, host string) (PingInfo, error)
+	// RunHelper runs "docker-credential-<name> get" with server on stdin and
+	// returns its standard output. A nil RunHelper means no helper runs.
+	RunHelper func(name, server string) ([]byte, error)
 }
 
 // OSSystem returns the real implementation.
@@ -68,6 +71,7 @@ func OSSystem() System {
 		EvalSymlinks: filepath.EvalSymlinks,
 		Readlink:     os.Readlink,
 		Ping:         osPing,
+		RunHelper:    osRunHelper,
 	}
 }
 
