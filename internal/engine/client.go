@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -221,7 +223,51 @@ func (c *mobyClient) Pull(ctx context.Context, image string) error {
 		return err
 	}
 	defer func() { _ = resp.Close() }()
-	return resp.Wait(ctx) // reads the progress stream to its end and reports its errors
+	return readPullStream(resp)
+}
+
+// pullLine is a line of the pull progress stream. Docker sets error and
+// errorDetail. Podman can set only error, or write an error body
+// (cause, message, response) into a stream that already answered 200.
+type pullLine struct {
+	Error       string `json:"error"`
+	ErrorDetail *struct {
+		Message string `json:"message"`
+	} `json:"errorDetail"`
+	Message  string `json:"message"`
+	Response int    `json:"response"`
+}
+
+// readPullStream reads the stream to its end. It returns the first error
+// that the engine reports in any of these forms.
+func readPullStream(r io.Reader) error {
+	dec := json.NewDecoder(r)
+	var first error
+	for {
+		var l pullLine
+		if err := dec.Decode(&l); err != nil {
+			if err == io.EOF {
+				return first
+			}
+			if first != nil {
+				return first
+			}
+			return fmt.Errorf("read pull progress: %w", err)
+		}
+		if first != nil {
+			continue // keep draining
+		}
+		switch {
+		case l.ErrorDetail != nil && l.ErrorDetail.Message != "":
+			first = errors.New(l.ErrorDetail.Message)
+		case l.Error != "":
+			first = errors.New(l.Error)
+		case l.ErrorDetail != nil:
+			first = errors.New("pull failed")
+		case l.Message != "" && l.Response >= 400:
+			first = errors.New(l.Message)
+		}
+	}
 }
 
 const (

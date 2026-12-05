@@ -108,3 +108,52 @@ func TestCreateSendsTheRunContract(t *testing.T) {
 		t.Errorf("no endpoint for net: %v", body["NetworkingConfig"])
 	}
 }
+
+func pullWith(t *testing.T, stream string) error {
+	t.Helper()
+	host := serveEngine(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Api-Version", "1.41")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/_ping"):
+			_, _ = io.WriteString(w, "OK")
+		case strings.HasSuffix(r.URL.Path, "/images/create"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, stream)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	c, err := Connect(context.Background(), Endpoint{Kind: Podman, Host: host, Desc: "Podman"}, OSSystem())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	return c.Pull(context.Background(), "docker.io/library/img:1")
+}
+
+func TestPullStreamErrors(t *testing.T) {
+	progress := `{"status":"Pulling from library/img"}` + "\n" +
+		`{"status":"Downloading","progressDetail":{"current":1,"total":2},"id":"abc"}` + "\n" +
+		`{"status":"Status: Downloaded newer image"}` + "\n"
+	for name, tc := range map[string]struct {
+		stream  string
+		wantErr string // empty: no error
+	}{
+		"progress only":      {progress, ""},
+		"error only":         {progress + `{"error":"pull access denied"}` + "\n", "pull access denied"},
+		"error detail":       {progress + `{"errorDetail":{"message":"manifest unknown"},"error":""}` + "\n", "manifest unknown"},
+		"error detail alone": {`{"errorDetail":{"message":"boom"}}` + "\n", "boom"},
+		"podman body":        {progress + `{"cause":"x","message":"image not known","response":500}` + "\n", "image not known"},
+		"message ok code":    {`{"message":"note","response":200}` + "\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := pullWith(t, tc.stream)
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Errorf("unexpected error: %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Errorf("got %v, want an error with %q", err, tc.wantErr)
+			}
+		})
+	}
+}
