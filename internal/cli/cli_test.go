@@ -263,9 +263,34 @@ func TestEnvPortsCountAsGiven(t *testing.T) {
 	if err != nil || inv.HTTPSPort != 9443 || inv.HTTPPort != 7080 {
 		t.Errorf("option wins: %+v, %v", inv, err)
 	}
-	bad := func(string) string { return "x" }
-	if _, err := Parse(nil, bad); err == nil {
-		t.Error("invalid env port: want error")
+}
+
+func TestInvalidEnvPortIsIgnoredWithWarning(t *testing.T) {
+	bad := func(k string) string {
+		if k == "SECURE_PORT" {
+			return "x"
+		}
+		if k == "INSECURE_PORT" {
+			return "70000"
+		}
+		return ""
+	}
+	inv, err := Parse([]string{"stop"}, bad)
+	if err != nil || inv.HTTPSPort != 0 || inv.HTTPPort != 0 || inv.Command != "stop" {
+		t.Fatalf("got %+v, %v", inv, err)
+	}
+	want := []string{"ignoring SECURE_PORT=x: not a valid port", "ignoring INSECURE_PORT=70000: not a valid port"}
+	if !reflect.DeepEqual(inv.Warnings, want) {
+		t.Errorf("warnings %q, want %q", inv.Warnings, want)
+	}
+	// An option wins: no warning for the port it set.
+	inv, err = Parse([]string{"-s", "9443"}, bad)
+	if err != nil || inv.HTTPSPort != 9443 || len(inv.Warnings) != 1 {
+		t.Errorf("got %+v, %v", inv, err)
+	}
+	// A bad value from an option stays an error, whatever the environment says.
+	if got := parseErr(t, "-s", "x"); got != "invalid port x" {
+		t.Errorf("got %q", got)
 	}
 }
 

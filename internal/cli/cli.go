@@ -169,32 +169,31 @@ func Parse(args []string, getenv func(string) string) (Invocation, error) {
 	}
 
 	// A port from the environment counts as given when no option gave one.
+	// A bad value is ignored with a warning: the names are generic and may
+	// be set for other tools.
 	if inv.HTTPSPort == 0 {
-		p, err := envPort(getenv, "SECURE_PORT")
-		if err != nil {
-			return inv, err
-		}
-		inv.HTTPSPort = p
+		inv.HTTPSPort = envPort(getenv, "SECURE_PORT", &inv.Warnings)
 	}
 	if inv.HTTPPort == 0 {
-		p, err := envPort(getenv, "INSECURE_PORT")
-		if err != nil {
-			return inv, err
-		}
-		inv.HTTPPort = p
+		inv.HTTPPort = envPort(getenv, "INSECURE_PORT", &inv.Warnings)
 	}
 	return inv, nil
 }
 
-func envPort(getenv func(string) string, name string) (int, error) {
+func envPort(getenv func(string) string, name string, warnings *[]string) int {
 	if getenv == nil {
-		return 0, nil
+		return 0
 	}
 	v := getenv(name)
 	if v == "" {
-		return 0, nil
+		return 0
 	}
-	return port(v)
+	n, err := port(v)
+	if err != nil {
+		*warnings = append(*warnings, "ignoring "+name+"="+v+": not a valid port")
+		return 0
+	}
+	return n
 }
 
 // port reads a port of 1 to 65535 made of digits ("080" is 80).
