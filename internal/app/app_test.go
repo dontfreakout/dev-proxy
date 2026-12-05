@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -49,9 +51,13 @@ func newHarness(t *testing.T, eps ...engine.Endpoint) *harness {
 	}
 	home := t.TempDir()
 	h := &harness{
-		t:          t,
-		home:       home,
-		env:        map[string]string{"XDG_CONFIG_HOME": filepath.Join(home, "cfg")},
+		t:    t,
+		home: home,
+		env: map[string]string{
+			"XDG_CONFIG_HOME": filepath.Join(home, "cfg"),
+			// Unit tests never reach the network: the update check fails at once.
+			"DEV_PROXY_TEST_OFFLINE": "1",
+		},
 		found:      eps,
 		fakes:      map[string]*enginetest.Fake{},
 		connectErr: map[string]error{},
@@ -673,7 +679,7 @@ func TestAppListExecTTYOnlyInTerminal(t *testing.T) {
 }
 
 // The call log of the test harness gets the pull (also when it is skipped)
-// and the root CA check, in the format of the bash shims.
+// the root CA check and the offline master request, in the format of the bash shims.
 func TestCallLogFormat(t *testing.T) {
 	h := newHarness(t)
 	log := filepath.Join(h.home, "shim-calls.log")
@@ -687,7 +693,8 @@ func TestCallLogFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "engine pull dev-proxy:test\nengine exec dp-unit-proxy /app/check-root-ca.sh\n"
+	want := "engine pull dev-proxy:test\nengine exec dp-unit-proxy /app/check-root-ca.sh\n" +
+		"curl https://raw.githubusercontent.com/dontfreakout/dev-proxy/master/start-proxy.sh match=none\n"
 	if string(b) != want {
 		t.Errorf("call log %q, want %q", b, want)
 	}
@@ -698,5 +705,144 @@ func TestCallLogFormat(t *testing.T) {
 	}
 	if got := h.fake().Containers["dp-unit-proxy"].Image; got != "dev-proxy:test" {
 		t.Errorf("image %q", got)
+	}
+}
+
+// serveUpdates points the update check at fake servers.
+func (h *harness) serveUpdates(t *testing.T, scriptVersion string, tagNames ...string) {
+	t.Helper()
+	master := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("#!/bin/bash\nVERSION=\"" + scriptVersion + "\"\n"))
+	}))
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		var parts []string
+		for _, n := range tagNames {
+			parts = append(parts, `{"name":"`+n+`"}`)
+		}
+		_, _ = w.Write([]byte(`{"results":[` + strings.Join(parts, ",") + `]}`))
+	}))
+	t.Cleanup(master.Close)
+	t.Cleanup(hub.Close)
+	delete(h.env, "DEV_PROXY_TEST_OFFLINE")
+	h.env["DEV_PROXY_TEST_SCRIPT_URL"] = master.URL
+	h.env["DEV_PROXY_TEST_TAGS_URL"] = hub.URL
+}
+
+func labelled(c engine.Container, version string) engine.Container {
+	c.Labels = map[string]string{"version": version}
+	return c
+}
+
+func TestAppStatusRunningExitsZeroAndAsksNothing(t *testing.T) {
+	h := newHarness(t)
+	h.interactive = true
+	h.prompt = &fakePrompt{}
+	c := labelled(container("dp-unit-proxy", "running", "18080", "18443"), "1.3.0")
+	c.Image = "dontfreakout/dev-proxy:latest"
+	h.fake().Containers["dp-unit-proxy"] = c
+	if code := h.run("status", "-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, h.err.String())
+	}
+	out := h.out.String()
+	for _, w := range []string{
+		"launcher: " + buildinfo.Version + "\n",
+		"engine: Podman (rootless)\n",
+		"state: running\n",
+		"image version: 1.3.0\n",
+		"http port: 18080\n",
+		"https port: 18443\n",
+		"config file: " + h.configPath() + " (missing)\n",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("no %q in\n%s", w, out)
+		}
+	}
+	if len(h.prompt.asked) != 0 {
+		t.Errorf("status asked %q", h.prompt.asked)
+	}
+	if _, err := os.Stat(h.configPath()); err == nil {
+		t.Error("status wrote the config file")
+	}
+	if _, err := os.Stat(h.certsDir()); err == nil {
+		t.Error("status made the certs folder")
+	}
+	for _, c := range h.fake().Recorded() {
+		if strings.HasPrefix(c, "pull") || strings.HasPrefix(c, "create") || strings.HasPrefix(c, "network create") {
+			t.Errorf("status changed something: %q", c)
+		}
+	}
+}
+
+func TestAppStatusStoppedAndMissingExitThree(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("status", "-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 3 {
+		t.Errorf("missing: exit %d", code)
+	}
+	h.fake().Containers["dp-unit-proxy"] = container("dp-unit-proxy", "exited", "18080", "18443")
+	if code := h.run("status", "-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 3 {
+		t.Errorf("stopped: exit %d", code)
+	}
+}
+
+func TestAppStatusErrorsExitOne(t *testing.T) {
+	h := newHarness(t)
+	h.connectErr[rootlessPodman.Host] = errors.New("engine is down")
+	if code := h.run("status"); code != 1 {
+		t.Errorf("engine error: exit %d", code)
+	}
+	h = newHarness(t)
+	if err := os.MkdirAll(filepath.Dir(h.configPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.configPath(), []byte("engine: [\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("status"); code != 1 {
+		t.Errorf("broken config: exit %d", code)
+	}
+}
+
+func TestAppStatusShowsUpdateNotesLast(t *testing.T) {
+	h := newHarness(t)
+	h.serveUpdates(t, "99.0.0", "99.0.0")
+	h.fake().Containers["dp-unit-proxy"] = labelled(container("dp-unit-proxy", "running", "18080", "18443"), "1.3.0")
+	h.run("status", "-c", "dp-unit-proxy", "-n", "dp_unit_net")
+	ls := strings.Split(strings.TrimRight(h.out.String(), "\n"), "\n")
+	n := len(ls)
+	if n < 3 || !strings.HasPrefix(ls[n-2], "update: Script is out of date.") || !strings.HasPrefix(ls[n-1], "update: A newer dev-proxy image (99.0.0)") {
+		t.Errorf("output:\n%s", h.out.String())
+	}
+}
+
+func TestAppUpdateNotesAfterListAndStartOnly(t *testing.T) {
+	h := newHarness(t)
+	h.serveUpdates(t, "99.0.0", "99.0.0")
+	h.fake().Containers["dp-unit-proxy"] = labelled(container("dp-unit-proxy", "running", "18080", "18443"), "1.3.0")
+	args := []string{"-c", "dp-unit-proxy", "-n", "dp_unit_net"}
+	const script = "Script is out of date. Run './start-proxy.sh update' to update.\n"
+	const image = "A newer dev-proxy image (99.0.0) is available. Run './start-proxy.sh update'.\n"
+	for _, cmd := range []string{"list", "start"} {
+		h.run(append([]string{cmd}, args...)...)
+		if !strings.HasSuffix(h.out.String(), script+image) {
+			t.Errorf("%s: output %q", cmd, h.out.String())
+		}
+	}
+	for _, cmd := range []string{"stop", "uninstall", "update"} {
+		h.fake().Containers["dp-unit-proxy"] = labelled(container("dp-unit-proxy", "running", "18080", "18443"), "1.3.0")
+		h.run(append([]string{cmd}, args...)...)
+		if strings.Contains(h.out.String(), "out of date") || strings.Contains(h.out.String(), "newer dev-proxy") {
+			t.Errorf("%s printed notes: %q", cmd, h.out.String())
+		}
+	}
+}
+
+func TestAppUpdateNotesSkipImageForCustomImage(t *testing.T) {
+	h := newHarness(t)
+	h.serveUpdates(t, "99.0.0", "99.0.0")
+	h.env["DEV_PROXY_IMAGE"] = "example.invalid/dev-proxy:dev"
+	h.fake().Containers["dp-unit-proxy"] = labelled(container("dp-unit-proxy", "running", "18080", "18443"), "1.3.0")
+	h.run("list", "-c", "dp-unit-proxy", "-n", "dp_unit_net")
+	if !strings.Contains(h.out.String(), "Script is out of date.") || strings.Contains(h.out.String(), "newer dev-proxy") {
+		t.Errorf("output %q", h.out.String())
 	}
 }

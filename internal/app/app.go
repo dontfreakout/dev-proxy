@@ -21,6 +21,7 @@ import (
 	"github.com/dontfreakout/dev-proxy/internal/proxy"
 	"github.com/dontfreakout/dev-proxy/internal/setup"
 	"github.com/dontfreakout/dev-proxy/internal/testhooks"
+	"github.com/dontfreakout/dev-proxy/internal/update"
 )
 
 // The default names. DEV_PROXY_TEST_DEFAULT_CONTAINER and
@@ -120,7 +121,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 	}
 
 	switch inv.Command {
-	case "start", "list", "stop", "uninstall":
+	case "start", "list", "stop", "uninstall", "status":
 	case "update":
 		if env.BeforeUpdate != nil {
 			if code, done := env.BeforeUpdate(ctx, args); done {
@@ -229,6 +230,22 @@ func (r *runner) proxyCommand(ctx context.Context, inv cli.Invocation) int {
 		return r.fail(err)
 	}
 
+	if inv.Command == "status" {
+		// Status only reads: no certs folder, no config import, no pull.
+		p := r.newProxy(client, proxy.Settings{
+			Endpoint:  ep,
+			Container: name,
+			Network:   network,
+			Image:     proxy.ImageName(env.Getenv),
+		}, hooks)
+		p.ConfigPath, p.ConfigExists = cfgPath, fileExists
+		code, err := p.Status(ctx)
+		if err != nil {
+			return r.fail(err)
+		}
+		return code
+	}
+
 	// Like "mkdir -p" in bash: the container mounts this folder.
 	certs := filepath.Join(filepath.Dir(cfgPath), "certs")
 	if err := os.MkdirAll(certs, 0o755); err != nil {
@@ -276,26 +293,20 @@ func (r *runner) proxyCommand(ctx context.Context, inv cli.Invocation) int {
 		Prompt:      prompt,
 	})
 
-	p := &proxy.Proxy{
-		Client: client,
-		S: proxy.Settings{
-			Endpoint:  ep,
-			Container: name,
-			Network:   network,
-			Image:     proxy.ImageName(env.Getenv),
-			CertsDir:  certs,
-			Ports:     ports,
-		},
-		Out:    env.Stdout,
-		Err:    env.Stderr,
-		Script: env.Script,
-		Styled: env.Terminal,
-		Hooks:  hooks,
-	}
+	p := r.newProxy(client, proxy.Settings{
+		Endpoint:  ep,
+		Container: name,
+		Network:   network,
+		Image:     proxy.ImageName(env.Getenv),
+		CertsDir:  certs,
+		Ports:     ports,
+	}, hooks)
 
 	switch inv.Command {
 	case "list":
-		err = p.List(ctx, env.Terminal)
+		if err = p.List(ctx, env.Terminal); err == nil {
+			p.UpdateNotes(ctx)
+		}
 	case "stop":
 		err = p.Stop(ctx)
 	case "uninstall":
@@ -318,12 +329,31 @@ func (r *runner) proxyCommand(ctx context.Context, inv cli.Invocation) int {
 				r.portsNote(name, *have, option, filePorts, cfgPath)
 			}
 			p.WarnRootCA(ctx)
+			p.UpdateNotes(ctx)
 		}
 	}
 	if err != nil {
 		return r.fail(err)
 	}
 	return 0
+}
+
+// newProxy returns the Proxy on client, with the update check of this run.
+func (r *runner) newProxy(client engine.Client, s proxy.Settings, hooks testhooks.Hooks) *proxy.Proxy {
+	env := r.env
+	return &proxy.Proxy{
+		Client: client,
+		S:      s,
+		Out:    env.Stdout,
+		Err:    env.Stderr,
+		Script: env.Script,
+		Styled: env.Terminal,
+		Hooks:  hooks,
+		Notes: func(ctx context.Context, imageLabel string) []string {
+			return update.CheckForUpdates(ctx, update.HTTPClient(hooks), hooks, buildinfo.Version,
+				imageLabel, env.Getenv("DEV_PROXY_IMAGE") != "", env.Script, env.Terminal)
+		},
+	}
 }
 
 // portsNote prints a note when the ports of an existing container differ

@@ -32,6 +32,12 @@ type Proxy struct {
 	// Styled: Out is a terminal, so bold text is allowed.
 	Styled bool
 	Hooks  testhooks.Hooks
+	// ConfigPath and ConfigExists tell Status about the config file.
+	ConfigPath   string
+	ConfigExists bool
+	// Notes returns the update notes for a container image with the version
+	// label imageLabel ("" without a container). nil: no notes.
+	Notes func(ctx context.Context, imageLabel string) []string
 }
 
 func (p *Proxy) bold(s string) string {
