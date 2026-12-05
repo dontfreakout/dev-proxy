@@ -221,7 +221,7 @@ func (r *runner) proxyCommand(ctx context.Context, inv cli.Invocation) int {
 	found, attempts := env.Discover(ctx)
 	var withContainer []engine.Endpoint
 	if inv.Engine == "" && file.Engine == "" && len(found) > 1 {
-		withContainer = conns.having(ctx, found, name)
+		withContainer, _ = conns.having(ctx, found, name)
 	}
 	ep, err := setup.ChooseEngine(setup.EngineInputs{
 		Option:        inv.Engine,
@@ -533,20 +533,32 @@ func (c *connections) get(ctx context.Context, ep engine.Endpoint) (engine.Clien
 	return cl, nil
 }
 
-// having returns the endpoints of found that have the container name.
-// Endpoints that cannot be used are skipped here.
-func (c *connections) having(ctx context.Context, found []engine.Endpoint, name string) []engine.Endpoint {
+// checkFailure is an engine that could not be asked for a container.
+type checkFailure struct {
+	ep  engine.Endpoint
+	err error
+}
+
+// having returns the endpoints of found that have the container name, and
+// the endpoints that could not be checked (connect or inspect failed).
+func (c *connections) having(ctx context.Context, found []engine.Endpoint, name string) ([]engine.Endpoint, []checkFailure) {
 	var out []engine.Endpoint
+	var failed []checkFailure
 	for _, ep := range found {
 		cl, err := c.get(ctx, ep)
 		if err != nil {
+			failed = append(failed, checkFailure{ep, err})
 			continue
 		}
-		if _, ok, err := cl.Container(ctx, name); err == nil && ok {
+		_, ok, err := cl.Container(ctx, name)
+		switch {
+		case err != nil:
+			failed = append(failed, checkFailure{ep, err})
+		case ok:
 			out = append(out, ep)
 		}
 	}
-	return out
+	return out, failed
 }
 
 func (c *connections) close() {
@@ -684,7 +696,14 @@ func (r *runner) rootCAName(ctx context.Context, inv cli.Invocation, cfgPath str
 	}
 	var withContainer []engine.Endpoint
 	if inv.Engine == "" && file.Engine == "" && len(found) > 1 {
-		withContainer = conns.having(ctx, found, name)
+		var unchecked []checkFailure
+		withContainer, unchecked = conns.having(ctx, found, name)
+		// No engine has the container, but one could not be asked: it may
+		// hold the container with another root CA name. Do not guess.
+		if len(withContainer) == 0 && len(unchecked) > 0 {
+			u := unchecked[0]
+			return "", fmt.Errorf("cannot check engine %s (%s) for container %s: %w", u.ep.Desc, u.ep.Host, name, u.err)
+		}
 	}
 	ep, err := setup.ChooseEngine(setup.EngineInputs{
 		Option:        inv.Engine,

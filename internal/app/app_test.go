@@ -1653,3 +1653,40 @@ func TestCertInstallContainerLookupErrorFails(t *testing.T) {
 		t.Errorf("connect error: exit %d", code)
 	}
 }
+
+func TestCertInstallBrokenEngineMayHoldContainer(t *testing.T) {
+	for _, variant := range []string{"inspect", "connect"} {
+		h := newHarness(t, rootlessPodman, docker)
+		h.writeRootCA("RootCa")
+		h.writeRootCA("Other")
+		// Podman is broken, Docker is healthy and has no container.
+		if variant == "inspect" {
+			h.fakes[rootlessPodman.Host].Errors["container"] = errors.New("engine broke")
+		} else {
+			h.connectErr[rootlessPodman.Host] = errors.New("engine broke")
+		}
+		if code := h.run("cert-install", "--dry-run"); code != 1 {
+			t.Fatalf("%s: exit %d", variant, code)
+		}
+		e := h.err.String()
+		if !strings.Contains(e, rootlessPodman.Desc) || !strings.Contains(e, rootlessPodman.Host) ||
+			!strings.Contains(e, "engine broke") || h.out.Len() != 0 {
+			t.Errorf("%s: err %q out %q", variant, e, h.out.String())
+		}
+	}
+}
+
+func TestCertInstallContainerOnHealthyEngineUsesItsRootName(t *testing.T) {
+	h := newHarness(t, rootlessPodman, docker)
+	h.writeRootCA("MyRoot")
+	h.fakes[rootlessPodman.Host].Errors["container"] = errors.New("engine broke")
+	c := container("dev-proxy", "running", "80", "443")
+	c.Env["ROOTCA"] = "MyRoot"
+	h.fakes[docker.Host].Containers["dev-proxy"] = c
+	if code := h.run("cert-install", "--dry-run"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if !strings.Contains(h.out.String(), "dev-proxy-MyRoot.crt") {
+		t.Errorf("out %q", h.out.String())
+	}
+}
