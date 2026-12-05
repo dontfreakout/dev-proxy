@@ -1542,7 +1542,7 @@ func TestCertInstallMacOSSkipsWhenTrusted(t *testing.T) {
 	h := newHarness(t)
 	h.writeRootCA("RootCa")
 	h.cert = newFakeCert(certinstall.OSInfo{GOOS: "darwin"})
-	h.cert.output["security verify-cert -c "+filepath.Join(h.certsDir(), "RootCa.crt")+" -p ssl"] = "certificate verification successful\n"
+	h.cert.output["security verify-cert -c "+filepath.Join(h.certsDir(), "RootCa.crt")+" -l -L -p basic"] = "certificate verification successful\n"
 	if code := h.run("cert-install"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.err.String())
 	}

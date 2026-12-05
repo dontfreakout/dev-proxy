@@ -185,7 +185,7 @@ func TestInstallNSSModifyDryRunRunsNothing(t *testing.T) {
 
 func TestInstallMacOSNeedsTrust(t *testing.T) {
 	cert := testCert(t)
-	verify := "security verify-cert -c /c/RootCa.crt -p ssl"
+	verify := "security verify-cert -c /c/RootCa.crt -l -L -p basic"
 	// Trusted: skip.
 	f, sys := newFakeSys(OSInfo{GOOS: "darwin"})
 	f.files["/c/RootCa.crt"] = cert

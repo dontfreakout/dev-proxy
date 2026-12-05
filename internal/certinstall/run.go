@@ -175,11 +175,13 @@ func Install(sys System, crt, name string, nssDBs []string, dryRun bool, out io.
 // is trusted, so no step is needed. On Linux that means the anchor is the
 // same and the system bundle has the certificate, because a failed refresh
 // leaves the anchor without the bundle. On macOS it means that the
-// read-only command "security verify-cert" accepts the certificate for SSL
+// read-only command "security verify-cert -l -L -p basic" accepts the root
+// (-l: the leaf is a CA; -L: no network; basic: any policy, which a root added
+// with "add-trusted-cert -r trustRoot" passes)
 // (a certificate that is only present in the keychain is not trusted).
 func (s System) systemState(crt, name string, data []byte, fp string) (anchorSame, installed bool) {
 	if s.OS.GOOS == "darwin" {
-		_, err := s.Output([]string{"security", "verify-cert", "-c", crt, "-p", "ssl"})
+		_, err := s.Output([]string{"security", "verify-cert", "-c", crt, "-l", "-L", "-p", "basic"})
 		return false, err == nil
 	}
 	anchor := AnchorPath(s.OS, name)
