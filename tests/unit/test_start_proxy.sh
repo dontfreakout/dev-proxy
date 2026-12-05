@@ -1424,3 +1424,18 @@ test_executed_script_runs_main() {
 	assert_eq "dev-proxy version $VERSION" "$("$BASH" "$SCRIPT_UNDER_TEST" --version)" "script file"
 	assert_eq "dev-proxy version $VERSION" "$("$BASH" -s -- --version <"$SCRIPT_UNDER_TEST")" "script from stdin"
 }
+
+test_script_found_through_path_runs_main() {
+	_load
+	local bindir="$UNIT_TMP/pathbin"
+	mkdir -p "$bindir"
+	cp "$SCRIPT_UNDER_TEST" "$bindir/dev-proxy"
+	assert_eq "dev-proxy version $VERSION" \
+		"$(cd "$UNIT_TMP" && PATH="$bindir:$PATH" "$BASH" dev-proxy --version)" "script found through PATH"
+}
+
+test_script_runs_main_in_posix_mode() {
+	_load
+	assert_eq "dev-proxy version $VERSION" "$("$BASH" --posix "$SCRIPT_UNDER_TEST" --version)" "posix mode"
+	assert_eq "dev-proxy version $VERSION" "$("$BASH" --posix -s -- --version <"$SCRIPT_UNDER_TEST")" "posix mode, stdin"
+}

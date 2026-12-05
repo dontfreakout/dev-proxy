@@ -588,8 +588,9 @@ main() {
 	esac
 }
 
-# Run main when the script is executed, but not when it is sourced (unit tests).
-# BASH_SOURCE is empty when bash reads the script from stdin ("curl ... | bash").
-if [ "${BASH_SOURCE[0]-}" = "$0" ] || [ -z "${BASH_SOURCE[0]-}" ]; then
+# Run main unless the file is sourced (unit tests). main runs when the script is
+# executed, read from stdin ("curl ... | bash") or found through PATH
+# ("bash dev-proxy"). "return" succeeds only in a function or a sourced file.
+if ! (return 0 2>/dev/null); then
 	main "$@"
 fi
