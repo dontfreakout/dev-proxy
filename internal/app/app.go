@@ -1,0 +1,429 @@
+// Package app runs one launcher command: it parses the arguments, chooses
+// the engine and the settings, keeps the config file, and calls the proxy
+// operations.
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"golang.org/x/term"
+
+	"github.com/dontfreakout/dev-proxy/internal/buildinfo"
+	"github.com/dontfreakout/dev-proxy/internal/cli"
+	"github.com/dontfreakout/dev-proxy/internal/config"
+	"github.com/dontfreakout/dev-proxy/internal/engine"
+	"github.com/dontfreakout/dev-proxy/internal/proxy"
+	"github.com/dontfreakout/dev-proxy/internal/setup"
+	"github.com/dontfreakout/dev-proxy/internal/testhooks"
+)
+
+// The default names. DEV_PROXY_TEST_DEFAULT_CONTAINER and
+// DEV_PROXY_TEST_DEFAULT_NETWORK replace them in tests.
+const (
+	defaultContainer = "dev-proxy"
+	defaultNetwork   = "proxy_network"
+)
+
+// Env is everything a run takes from the system. Tests replace it.
+type Env struct {
+	Getenv func(string) string
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	Home   string
+	// Script names the launcher in messages: DEV_PROXY_SCRIPT (set by the
+	// bootstrap), else the path of the binary. Bash used $0.
+	Script string
+	// Terminal: Stdout is a terminal (text styles, exec with a TTY).
+	Terminal bool
+	// Interactive: Stdin and Stdout are terminals. Only then the launcher
+	// asks questions.
+	Interactive bool
+	// Prompt asks the setup questions. nil: setup.TerminalPrompter(Stdin, Stdout).
+	Prompt setup.Prompter
+	// Discover returns the engines that answer and the ones that did not.
+	Discover func(ctx context.Context) ([]engine.Endpoint, []engine.Attempt)
+	// Connect opens a client for an endpoint.
+	Connect func(ctx context.Context, ep engine.Endpoint) (engine.Client, error)
+	// SuggestPorts suggests the ports of a first setup. It may probe
+	// localhost, so it runs only when the question is asked.
+	SuggestPorts func(ep engine.Endpoint) setup.Ports
+	// BeforeUpdate runs first in "update", before the engine is used, with
+	// the original arguments: the place of the launcher self-update and the
+	// hand-over to a newer version. done ends the run with code. nil: the
+	// update goes on with the container at once.
+	BeforeUpdate func(ctx context.Context, args []string) (code int, done bool)
+}
+
+// OSEnv returns the Env of the real system.
+func OSEnv() Env {
+	sys := engine.OSSystem()
+	script := os.Getenv("DEV_PROXY_SCRIPT")
+	if script == "" {
+		script = os.Args[0]
+	}
+	return Env{
+		Getenv:      os.Getenv,
+		Stdin:       os.Stdin,
+		Stdout:      os.Stdout,
+		Stderr:      os.Stderr,
+		Home:        sys.Home,
+		Script:      script,
+		Terminal:    term.IsTerminal(int(os.Stdout.Fd())),
+		Interactive: setup.Interactive(),
+		Discover: func(ctx context.Context) ([]engine.Endpoint, []engine.Attempt) {
+			return engine.Discover(ctx, sys)
+		},
+		Connect: func(ctx context.Context, ep engine.Endpoint) (engine.Client, error) {
+			return engine.Connect(ctx, ep, sys)
+		},
+		SuggestPorts: func(ep engine.Endpoint) setup.Ports {
+			return setup.SuggestPorts(ep, runtime.GOOS, setup.OSUnprivStart, setup.OSInUse)
+		},
+	}
+}
+
+// Run runs the command of args (without the program name) and returns the
+// exit code.
+func Run(ctx context.Context, args []string, env Env) int {
+	r := &runner{env: env}
+	inv, err := cli.Parse(args, env.Getenv)
+	if err != nil {
+		var ue *cli.UsageError
+		if errors.As(err, &ue) {
+			fmt.Fprintf(env.Stderr, "%s: %s\n", env.Script, ue.Msg)
+			fmt.Fprintf(env.Stderr, "Run '%s --help' for help.\n", env.Script)
+			return 1
+		}
+		return r.fail(err)
+	}
+	switch {
+	case inv.Help:
+		fmt.Fprint(env.Stdout, cli.Usage(env.Script, env.Terminal))
+		return 0
+	case inv.Version:
+		fmt.Fprintln(env.Stdout, "dev-proxy version "+buildinfo.Version)
+		return 0
+	case inv.PrepareUpdate:
+		// The behavior of bash 1.3.0. The readiness check for the
+		// hand-over comes with the launcher self-update.
+		return 0
+	}
+	for _, w := range inv.Warnings {
+		fmt.Fprintln(env.Stderr, w)
+	}
+
+	switch inv.Command {
+	case "start", "list", "stop", "uninstall":
+	case "update":
+		if env.BeforeUpdate != nil {
+			if code, done := env.BeforeUpdate(ctx, args); done {
+				return code
+			}
+		}
+	default:
+		return r.fail(fmt.Errorf("the command %s is not available in this version", inv.Command))
+	}
+	return r.proxyCommand(ctx, inv)
+}
+
+type runner struct {
+	env Env
+}
+
+// fail prints err (unless it is printed already) and returns exit code 1.
+func (r *runner) fail(err error) int {
+	if !errors.Is(err, proxy.ErrReported) {
+		fmt.Fprintf(r.env.Stderr, "%s: %v\n", r.env.Script, err)
+	}
+	return 1
+}
+
+// save writes the config file. A failure is a warning: the proxy still runs.
+func (r *runner) save(path string, f config.File) bool {
+	if err := config.Save(path, f); err != nil {
+		fmt.Fprintf(r.env.Stderr, "%s: %v\n", r.env.Script, err)
+		return false
+	}
+	return true
+}
+
+func (r *runner) bold(s string) string {
+	if r.env.Terminal {
+		return "\033[1m" + s + "\033[0m"
+	}
+	return s
+}
+
+// proxyCommand runs start, list, stop, uninstall and the container part of
+// update.
+func (r *runner) proxyCommand(ctx context.Context, inv cli.Invocation) int {
+	env := r.env
+	hooks := testhooks.FromEnv(env.Getenv)
+	defContainer, defNetwork := defaultContainer, defaultNetwork
+	if hooks.DefaultContainer != "" {
+		defContainer = hooks.DefaultContainer
+	}
+	if hooks.DefaultNetwork != "" {
+		defNetwork = hooks.DefaultNetwork
+	}
+	name, network := inv.Container, inv.Network
+	if name == "" {
+		name = defContainer
+	}
+	if network == "" {
+		network = defNetwork
+	}
+	// The config file belongs to the configured (default) container and
+	// network: only their runs write it, and only they take its ports.
+	// Its engine is the user's choice for every run.
+	configured := name == defContainer && network == defNetwork
+
+	cfgPath := config.Path(env.Getenv, env.Home)
+	file, fileExists, err := config.Load(cfgPath)
+	if err != nil {
+		return r.fail(err) // never overwrite a file that cannot be read
+	}
+
+	// Questions only for the setup of the configured container, and only
+	// for the commands that create it.
+	creates := inv.Command == "start" || inv.Command == "update"
+	ask := env.Interactive && configured && creates
+	var prompt setup.Prompter
+	if ask {
+		prompt = env.Prompt
+		if prompt == nil {
+			prompt = setup.TerminalPrompter(env.Stdin, env.Stdout)
+		}
+	}
+
+	conns := &connections{connect: env.Connect}
+	defer conns.close()
+	found, attempts := env.Discover(ctx)
+	var withContainer []engine.Endpoint
+	if inv.Engine == "" && file.Engine == "" && len(found) > 1 {
+		withContainer = conns.having(ctx, found, name)
+	}
+	ep, err := setup.ChooseEngine(setup.EngineInputs{
+		Option:        inv.Engine,
+		FileEngine:    file.Engine,
+		FileHost:      file.Host,
+		ConfigPath:    cfgPath,
+		WithContainer: withContainer,
+		Found:         found,
+		Attempts:      attempts,
+		Interactive:   ask,
+		Prompt:        prompt,
+	})
+	if err != nil {
+		return r.fail(err)
+	}
+	client, err := conns.get(ctx, ep)
+	if err != nil {
+		return r.fail(err)
+	}
+
+	// Like "mkdir -p" in bash: the container mounts this folder.
+	certs := filepath.Join(filepath.Dir(cfgPath), "certs")
+	if err := os.MkdirAll(certs, 0o755); err != nil {
+		return r.fail(fmt.Errorf("cannot create %s: %w", certs, err))
+	}
+
+	c, exists, err := client.Container(ctx, name)
+	if err != nil {
+		return r.fail(fmt.Errorf("cannot inspect the container %s: %w", name, err))
+	}
+
+	// First launcher run with a container made by an old script or another
+	// launcher: keep its settings.
+	if configured && !fileExists && exists {
+		file = config.FromContainer(c, ep, found)
+		if r.save(cfgPath, file) {
+			fmt.Fprintf(env.Stdout, "Imported the settings of the container %s into %s\n", name, cfgPath)
+		}
+		fileExists = true
+	}
+
+	option := setup.Ports{HTTP: inv.HTTPPort, HTTPS: inv.HTTPSPort}
+	var filePorts setup.Ports
+	if configured {
+		filePorts = setup.Ports{HTTP: file.HTTPPort, HTTPS: file.HTTPSPort}
+	}
+	var have *setup.Ports
+	if exists {
+		p := proxy.ContainerPorts(c, setup.Ports{})
+		have = &p
+	}
+	firstSetup := !fileExists && !exists
+	var suggest setup.Ports
+	if firstSetup && ask && option == (setup.Ports{}) && env.SuggestPorts != nil {
+		suggest = env.SuggestPorts(ep)
+	}
+	ports := setup.ChoosePorts(setup.PortInputs{
+		Option:      option,
+		File:        filePorts,
+		Container:   have,
+		FirstSetup:  firstSetup,
+		Interactive: ask,
+		Suggest:     suggest,
+		Default:     defaultPorts(ep),
+		Prompt:      prompt,
+	})
+
+	p := &proxy.Proxy{
+		Client: client,
+		S: proxy.Settings{
+			Endpoint:  ep,
+			Container: name,
+			Network:   network,
+			Image:     proxy.ImageName(env.Getenv),
+			CertsDir:  certs,
+			Ports:     ports,
+		},
+		Out:    env.Stdout,
+		Err:    env.Stderr,
+		Script: env.Script,
+		Styled: env.Terminal,
+		Hooks:  hooks,
+	}
+
+	switch inv.Command {
+	case "list":
+		err = p.List(ctx, env.Terminal)
+	case "stop":
+		err = p.Stop(ctx)
+	case "uninstall":
+		err = p.Uninstall(ctx)
+	case "update":
+		// The new container gets a freshly pulled image (Start pulls for a
+		// missing container).
+		if configured {
+			r.save(cfgPath, fileFor(ep, found, ports, file))
+		}
+		if err = p.Uninstall(ctx); err == nil {
+			err = p.Start(ctx)
+		}
+		if err == nil {
+			p.WarnRootCA(ctx)
+		}
+	default: // start
+		if configured && !exists {
+			r.save(cfgPath, fileFor(ep, found, ports, file))
+		}
+		if err = p.Start(ctx); err == nil {
+			if exists {
+				r.portsNote(name, *have, option, filePorts, cfgPath)
+			}
+			p.WarnRootCA(ctx)
+		}
+	}
+	if err != nil {
+		return r.fail(err)
+	}
+	return 0
+}
+
+// portsNote prints a note when the ports of an existing container differ
+// from the options or the config file: an existing container always starts
+// as it is, and "update" applies new ports.
+func (r *runner) portsNote(name string, have, option, file setup.Ports, cfgPath string) {
+	if have.HTTP == 0 || have.HTTPS == 0 {
+		return // the container does not tell its ports
+	}
+	want := have
+	for _, p := range []setup.Ports{file, option} {
+		if p.HTTP != 0 {
+			want.HTTP = p.HTTP
+		}
+		if p.HTTPS != 0 {
+			want.HTTPS = p.HTTPS
+		}
+	}
+	if want == have {
+		return
+	}
+	update := r.bold(r.env.Script + " update")
+	if (option.HTTP != 0 && option.HTTP != have.HTTP) || (option.HTTPS != 0 && option.HTTPS != have.HTTPS) {
+		fmt.Fprintf(r.env.Stdout, "Container %s uses ports %d/%d, the options ask for %d/%d: run '%s' with these options to apply them.\n",
+			name, have.HTTP, have.HTTPS, want.HTTP, want.HTTPS, update)
+		return
+	}
+	fmt.Fprintf(r.env.Stdout, "Container %s uses ports %d/%d, the config file %s says %d/%d: run '%s' to apply the config file.\n",
+		name, have.HTTP, have.HTTPS, cfgPath, want.HTTP, want.HTTPS, update)
+}
+
+// defaultPorts are the ports of bash 1.3.0: 8080/8443 for rootless Podman,
+// else 80/443.
+func defaultPorts(ep engine.Endpoint) setup.Ports {
+	if ep.Kind == engine.Podman && ep.Rootless {
+		return setup.Ports{HTTP: 8080, HTTPS: 8443}
+	}
+	return setup.Ports{HTTP: 80, HTTPS: 443}
+}
+
+// fileFor returns the config file for a container created on ep with
+// ports. host is kept when the old file pinned this endpoint, and is set
+// for rootful Podman while a rootless Podman exists (config.FromContainer).
+func fileFor(ep engine.Endpoint, found []engine.Endpoint, ports setup.Ports, old config.File) config.File {
+	f := config.FromContainer(engine.Container{}, ep, found)
+	f.HTTPPort, f.HTTPSPort = ports.HTTP, ports.HTTPS
+	if old.Host != "" && old.Host == ep.Host {
+		f.Host = old.Host
+	}
+	return f
+}
+
+// connections opens one client per endpoint and remembers failures, so a
+// slow endpoint is not tried twice.
+type connections struct {
+	connect func(ctx context.Context, ep engine.Endpoint) (engine.Client, error)
+	clients map[string]engine.Client
+	errs    map[string]error
+}
+
+func (c *connections) get(ctx context.Context, ep engine.Endpoint) (engine.Client, error) {
+	if cl, ok := c.clients[ep.Host]; ok {
+		return cl, nil
+	}
+	if err, ok := c.errs[ep.Host]; ok {
+		return nil, err
+	}
+	if c.clients == nil {
+		c.clients, c.errs = map[string]engine.Client{}, map[string]error{}
+	}
+	cl, err := c.connect(ctx, ep)
+	if err != nil {
+		c.errs[ep.Host] = err
+		return nil, err
+	}
+	c.clients[ep.Host] = cl
+	return cl, nil
+}
+
+// having returns the endpoints of found that have the container name.
+// Endpoints that cannot be used are skipped here.
+func (c *connections) having(ctx context.Context, found []engine.Endpoint, name string) []engine.Endpoint {
+	var out []engine.Endpoint
+	for _, ep := range found {
+		cl, err := c.get(ctx, ep)
+		if err != nil {
+			continue
+		}
+		if _, ok, err := cl.Container(ctx, name); err == nil && ok {
+			out = append(out, ep)
+		}
+	}
+	return out
+}
+
+func (c *connections) close() {
+	for _, cl := range c.clients {
+		_ = cl.Close()
+	}
+}

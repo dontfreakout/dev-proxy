@@ -2,21 +2,12 @@
 package main
 
 import (
-	"fmt"
+	"context"
 	"os"
 
-	"github.com/dontfreakout/dev-proxy/internal/buildinfo"
+	"github.com/dontfreakout/dev-proxy/internal/app"
 )
 
 func main() {
-	os.Exit(run(os.Args[1:]))
-}
-
-func run(args []string) int {
-	if len(args) == 1 && (args[0] == "-v" || args[0] == "--version") {
-		fmt.Println("dev-proxy version " + buildinfo.Version)
-		return 0
-	}
-	fmt.Fprintln(os.Stderr, "dev-proxy: this command is not implemented yet; use -v or --version")
-	return 1
+	os.Exit(app.Run(context.Background(), os.Args[1:], app.OSEnv()))
 }
