@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"testing"
 
+	cerrdefs "github.com/containerd/errdefs"
+
 	"github.com/dontfreakout/dev-proxy/internal/engine"
 )
 
@@ -69,5 +71,53 @@ func TestFakeConfiguredErrors(t *testing.T) {
 	}
 	if err := f.Start(ctx, "missing"); err == nil {
 		t.Error("start of a missing container must fail")
+	}
+}
+
+// The Fake returns the same typed errors as the real client, so code that
+// checks cerrdefs.IsNotFound or IsConflict behaves the same with both.
+func TestFakeTypedErrors(t *testing.T) {
+	ctx := context.Background()
+	f := New()
+	for name, err := range map[string]error{
+		"start":          f.Start(ctx, "missing"),
+		"stop":           f.Stop(ctx, "missing"),
+		"remove":         f.Remove(ctx, "missing"),
+		"network remove": f.RemoveNetwork(ctx, "missing"),
+	} {
+		if !cerrdefs.IsNotFound(err) {
+			t.Errorf("%s of a missing object: %v is not a NotFound error", name, err)
+		}
+	}
+	if _, err := f.Exec(ctx, "missing", []string{"true"}, false, nil, nil); !cerrdefs.IsNotFound(err) {
+		t.Errorf("exec in a missing container: %v", err)
+	}
+	if err := f.CreateNetwork(ctx, "n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CreateNetwork(ctx, "n"); !cerrdefs.IsConflict(err) {
+		t.Errorf("second network create: %v is not a Conflict error", err)
+	}
+	if err := f.Create(ctx, engine.CreateSpec{Name: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Create(ctx, engine.CreateSpec{Name: "c"}); !cerrdefs.IsConflict(err) {
+		t.Errorf("second create: %v is not a Conflict error", err)
+	}
+	if _, err := f.Exec(ctx, "c", []string{"true"}, false, nil, nil); !cerrdefs.IsConflict(err) {
+		t.Errorf("exec in a stopped container: %v is not a Conflict error", err)
+	}
+}
+
+// Exec records "-t" before the container name when it runs with a TTY, as
+// the engine command line did.
+func TestFakeRecordsExecTTY(t *testing.T) {
+	ctx := context.Background()
+	f := New()
+	f.Containers["c"] = engine.Container{Name: "c", State: "running"}
+	_, _ = f.Exec(ctx, "c", []string{"ls"}, true, nil, nil)
+	_, _ = f.Exec(ctx, "c", []string{"ls"}, false, nil, nil)
+	if got, want := f.Recorded(), []string{"exec -t c ls", "exec c ls"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("calls %q, want %q", got, want)
 	}
 }

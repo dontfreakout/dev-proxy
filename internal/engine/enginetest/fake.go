@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 
+	cerrdefs "github.com/containerd/errdefs"
+
 	"github.com/dontfreakout/dev-proxy/internal/engine"
 )
 
@@ -27,9 +29,13 @@ type ExecResult struct {
 //
 //	"pull <image>", "create <name>", "start <name>", "stop <name>",
 //	"remove <name>", "network create <name>", "network remove <name>",
-//	"exec <name> <cmd...>"
+//	"exec <name> <cmd...>", "exec -t <name> <cmd...>" (with a TTY)
 //
 // The read calls Container and NetworkExists are not recorded.
+//
+// A missing object gives an error that wraps cerrdefs.ErrNotFound, and an
+// object that exists already (or a container that does not run, for exec)
+// one that wraps cerrdefs.ErrConflict, as the real client does.
 type Fake struct {
 	// Errors maps an operation to the error it returns. The keys are "container",
 	// "network exists", "network create", "network remove", "create", "start",
@@ -111,7 +117,7 @@ func (f *Fake) CreateNetwork(_ context.Context, name string) error {
 		return err
 	}
 	if f.Networks[name] {
-		return fmt.Errorf("network %s already exists", name)
+		return fmt.Errorf("network %s already exists: %w", name, cerrdefs.ErrConflict)
 	}
 	f.Networks[name] = true
 	return nil
@@ -125,7 +131,7 @@ func (f *Fake) RemoveNetwork(_ context.Context, name string) error {
 		return err
 	}
 	if !f.Networks[name] {
-		return fmt.Errorf("network %s not found", name)
+		return fmt.Errorf("network %s not found: %w", name, cerrdefs.ErrNotFound)
 	}
 	delete(f.Networks, name)
 	return nil
@@ -140,7 +146,7 @@ func (f *Fake) Create(_ context.Context, spec engine.CreateSpec) error {
 		return err
 	}
 	if _, ok := f.Containers[spec.Name]; ok {
-		return fmt.Errorf("container name %s is already in use", spec.Name)
+		return fmt.Errorf("container name %s is already in use: %w", spec.Name, cerrdefs.ErrConflict)
 	}
 	c := engine.Container{
 		Name:          spec.Name,
@@ -169,7 +175,7 @@ func (f *Fake) setState(op, name, state string) error {
 	}
 	c, ok := f.Containers[name]
 	if !ok {
-		return fmt.Errorf("container %s not found", name)
+		return notFound(name)
 	}
 	c.State = state
 	f.Containers[name] = c
@@ -192,7 +198,7 @@ func (f *Fake) Remove(_ context.Context, name string) error {
 		return err
 	}
 	if _, ok := f.Containers[name]; !ok {
-		return fmt.Errorf("container %s not found", name)
+		return notFound(name)
 	}
 	delete(f.Containers, name)
 	return nil
@@ -205,19 +211,23 @@ func (f *Fake) Pull(_ context.Context, image string) error {
 }
 
 // Exec answers from ExecResults. The container must exist and run.
-func (f *Fake) Exec(_ context.Context, name string, cmd []string, _ bool, stdout, stderr io.Writer) (int, error) {
+func (f *Fake) Exec(_ context.Context, name string, cmd []string, tty bool, stdout, stderr io.Writer) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	line := strings.Join(cmd, " ")
-	if err := f.record("exec", "exec "+name+" "+line); err != nil {
+	call := "exec " + name + " " + line
+	if tty {
+		call = "exec -t " + name + " " + line
+	}
+	if err := f.record("exec", call); err != nil {
 		return -1, err
 	}
 	c, ok := f.Containers[name]
 	if !ok {
-		return -1, fmt.Errorf("container %s not found", name)
+		return -1, notFound(name)
 	}
 	if c.State != "running" {
-		return -1, fmt.Errorf("container %s is not running", name)
+		return -1, fmt.Errorf("container %s is not running: %w", name, cerrdefs.ErrConflict)
 	}
 	res := f.ExecResults[line]
 	if res.Err != nil {
@@ -233,3 +243,7 @@ func (f *Fake) Exec(_ context.Context, name string, cmd []string, _ bool, stdout
 }
 
 func (f *Fake) Close() error { return nil }
+
+func notFound(name string) error {
+	return fmt.Errorf("container %s not found: %w", name, cerrdefs.ErrNotFound)
+}
