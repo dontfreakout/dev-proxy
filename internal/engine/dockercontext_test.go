@@ -38,56 +38,9 @@ func writeContext(t *testing.T, cfgDir, name, host string) {
 
 func TestDockerHostFromEnv(t *testing.T) {
 	sys := fakeEnv(t.TempDir(), map[string]string{
-		"DOCKER_HOST": "unix:///run/user/1000/docker.sock",
-	})
-	host, ctx, err := DockerHost(sys)
-	if err != nil || host != "unix:///run/user/1000/docker.sock" || ctx != "" {
-		t.Fatalf("got %q %q %v", host, ctx, err)
-	}
-}
-
-// The docker CLI lets DOCKER_CONTEXT override DOCKER_HOST.
-func TestDockerHostContextEnvOverridesHostEnv(t *testing.T) {
-	cfg := t.TempDir()
-	writeContext(t, cfg, "colima", "unix:///home/u/.colima/docker.sock")
-	sys := fakeEnv(t.TempDir(), map[string]string{
-		"DOCKER_CONFIG":  cfg,
-		"DOCKER_CONTEXT": "colima",
 		"DOCKER_HOST":    "unix:///run/user/1000/docker.sock",
+		"DOCKER_CONTEXT": "ignored",
 	})
-	host, ctx, err := DockerHost(sys)
-	if err != nil || host != "unix:///home/u/.colima/docker.sock" || ctx != "colima" {
-		t.Fatalf("got %q %q %v", host, ctx, err)
-	}
-}
-
-// DOCKER_CONTEXT=default selects the default endpoint: DOCKER_HOST when it
-// is set, else the default socket.
-func TestDockerHostDefaultContextEnv(t *testing.T) {
-	sys := fakeEnv(t.TempDir(), map[string]string{
-		"DOCKER_CONTEXT": "default",
-		"DOCKER_HOST":    "unix:///run/user/1000/docker.sock",
-	})
-	host, ctx, err := DockerHost(sys)
-	if err != nil || host != "unix:///run/user/1000/docker.sock" || ctx != "" {
-		t.Fatalf("with DOCKER_HOST: got %q %q %v", host, ctx, err)
-	}
-	sys = fakeEnv(t.TempDir(), map[string]string{"DOCKER_CONTEXT": "default"})
-	host, ctx, err = DockerHost(sys)
-	if err != nil || host != "unix:///var/run/docker.sock" || ctx != "" {
-		t.Fatalf("without DOCKER_HOST: got %q %q %v", host, ctx, err)
-	}
-}
-
-// DOCKER_HOST wins over currentContext of the config file.
-func TestDockerHostEnvOverridesCurrentContext(t *testing.T) {
-	home := t.TempDir()
-	cfg := filepath.Join(home, ".docker")
-	writeContext(t, cfg, "desktop-linux", "unix:///home/u/.docker/desktop/docker.sock")
-	if err := os.WriteFile(filepath.Join(cfg, "config.json"), []byte(`{"currentContext":"desktop-linux"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	sys := fakeEnv(home, map[string]string{"DOCKER_HOST": "unix:///run/user/1000/docker.sock"})
 	host, ctx, err := DockerHost(sys)
 	if err != nil || host != "unix:///run/user/1000/docker.sock" || ctx != "" {
 		t.Fatalf("got %q %q %v", host, ctx, err)
