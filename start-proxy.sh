@@ -84,41 +84,41 @@ _test_run() { # <file>
 	fi
 }
 
+# The temporary download file. The signal trap and _download_fail remove it.
+TMP_FILE=
+
+# Removes the temporary file, clears the signal trap, prints one line and exits 1.
+_download_fail() { # <message>
+	rm -f "$TMP_FILE"
+	trap - INT TERM HUP
+	echo "dev-proxy: $1 (asset $ASSET_URL)" >&2
+	exit 1
+}
+
 # Downloads the binary to a temporary file in the cache folder, checks it and
-# moves it to $BIN. Any failure removes the temporary file and exits 1.
+# moves it to $BIN. Any failure removes the temporary file and exits 1. A stop
+# signal (INT, TERM, HUP) also removes it and exits 130.
 _download_binary() {
-	local dir tmp expected actual f
+	local dir expected actual f
 	dir=$(dirname "$BIN")
-	mkdir -p "$dir" || {
-		echo "dev-proxy: cannot create the folder $dir" >&2
-		exit 1
-	}
-	tmp=$(mktemp "$dir/.dev-proxy-download.XXXXXX") || {
-		echo "dev-proxy: cannot write to the folder $dir" >&2
-		exit 1
-	}
-	if ! curl -fsSL --connect-timeout 10 --max-time 600 -o "$tmp" "$ASSET_URL"; then
-		rm -f "$tmp"
-		echo "dev-proxy: download failed: $ASSET_URL" >&2
-		exit 1
-	fi
+	echo "Downloading dev-proxy $VERSION for $OS/$ARCH (first run of this version) ..." >&2
+	mkdir -p "$dir" 2>/dev/null || _download_fail "cannot create the folder $dir"
+	TMP_FILE=$(mktemp "$dir/.dev-proxy-download.XXXXXX" 2>/dev/null) || _download_fail "cannot write to the folder $dir"
+	trap 'rm -f "$TMP_FILE"; exit 130' INT TERM HUP
+	curl -fsSL --connect-timeout 10 --max-time 600 -o "$TMP_FILE" "$ASSET_URL" || _download_fail "download failed"
 	expected=$(_expected_sum "$OS" "$ARCH")
-	actual=$(_sha256 "$tmp") || actual=
+	actual=$(_sha256 "$TMP_FILE") || actual=
 	if [ -z "$actual" ] || [ "$actual" != "$expected" ]; then
-		rm -f "$tmp"
-		echo "dev-proxy: checksum mismatch for $ASSET_URL (expected $expected, got ${actual:-none})" >&2
+		_download_fail "checksum mismatch (expected $expected, got ${actual:-none})"
+	fi
+	chmod 755 "$TMP_FILE" 2>/dev/null || _download_fail "cannot make the binary executable"
+	if ! _test_run "$TMP_FILE"; then
+		rm -f "$TMP_FILE"
+		trap - INT TERM HUP
 		exit 1
 	fi
-	chmod 755 "$tmp"
-	if ! _test_run "$tmp"; then
-		rm -f "$tmp"
-		exit 1
-	fi
-	if ! mv -f "$tmp" "$BIN"; then
-		rm -f "$tmp"
-		echo "dev-proxy: cannot move the binary to $BIN" >&2
-		exit 1
-	fi
+	mv -f "$TMP_FILE" "$BIN" 2>/dev/null || _download_fail "cannot move the binary to $BIN"
+	trap - INT TERM HUP
 	# Remove the binaries of other versions.
 	for f in "$dir"/dev-proxy-*; do
 		if [ -f "$f" ] && [ "$f" != "$BIN" ]; then

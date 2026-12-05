@@ -11,6 +11,7 @@
 # Environment of the stubs (all optional):
 #   STUB_UNAME_S, STUB_UNAME_M   output of uname -s and uname -m
 #   STUB_CURL_FAIL               curl exits 22
+#   STUB_CURL_KILL               curl sends this signal (INT, TERM, HUP) to the bootstrap
 #   STUB_VERSION_OUT             the --version output of the fake binary
 #   RUN_LOG (set by _bs_setup)   every call of the fake binary, also --version
 #   STUB_BIN_STATUS              exit code of the fake binary for other arguments
@@ -76,6 +77,7 @@ STUB
 #!/bin/sh
 echo "$*" >>"$CURL_LOG"
 [ -z "${STUB_CURL_FAIL-}" ] || exit 22
+[ -z "${STUB_CURL_KILL-}" ] || kill "-$STUB_CURL_KILL" "$PPID"
 out=
 url=
 while [ $# -gt 0 ]; do
@@ -97,7 +99,7 @@ STUB
 	: >"$BIN_LOG"
 	: >"$RUN_LOG"
 	export HOME=$UNIT_TMP/home XDG_DATA_HOME=$UNIT_TMP/data
-	unset DEV_PROXY_TEST_RELEASE_URL STUB_CURL_FAIL STUB_VERSION_OUT STUB_BIN_STATUS STUB_UNAME_S STUB_UNAME_M
+	unset DEV_PROXY_TEST_RELEASE_URL STUB_CURL_KILL STUB_CURL_FAIL STUB_VERSION_OUT STUB_BIN_STATUS STUB_UNAME_S STUB_UNAME_M
 	BS_CACHE=$XDG_DATA_HOME/dev-proxy/bin
 	BS_BIN=$BS_CACHE/dev-proxy-$BS_VERSION-linux-amd64
 }
@@ -359,4 +361,85 @@ test_bootstrap_shasum_fallback_detects_mismatch() {
 	assert_eq 1 "$status" "exit code"
 	assert_contains "$out" "checksum" "message"
 	assert_eq "" "$(cat "$RUN_LOG")" "the unverified binary never ran (not even --version)"
+}
+
+# Replaces the tool <name> on the test PATH with a stub that prints a message
+# and fails.
+_bs_break() { # <tool>
+	rm -f "$UNIT_TMP/bin/$1"
+	printf '#!/bin/sh\necho "stub-%s-error: tool message" >&2\nexit 1\n' "$1" >"$UNIT_TMP/bin/$1"
+	/bin/chmod +x "$UNIT_TMP/bin/$1"
+}
+
+# The lines of $out that are not the download notice.
+_bs_error_lines() {
+	printf '%s\n' "$out" | grep -v '^Downloading '
+}
+
+_bs_assert_stop_cleans() { # <signal>
+	local status out
+	_bs_setup
+	export STUB_CURL_KILL=$1
+	_bs_run
+	assert_eq 130 "$status" "exit code after $1"
+	assert_eq 0 "$(_bs_count "$BS_CACHE")" "no temp file after $1"
+	assert_eq "" "$(cat "$RUN_LOG")" "the binary never ran after $1"
+}
+
+test_bootstrap_term_during_download_removes_temp_file() { _bs_assert_stop_cleans TERM; }
+test_bootstrap_int_during_download_removes_temp_file() { _bs_assert_stop_cleans INT; }
+test_bootstrap_hup_during_download_removes_temp_file() { _bs_assert_stop_cleans HUP; }
+
+test_bootstrap_no_signal_trap_after_download() {
+	local traps
+	_bs_setup
+	# shellcheck source=start-proxy.sh
+	. "$BS_SCRIPT"
+	_ensure_binary
+	[ -x "$BS_BIN" ] || fail "binary is not cached"
+	traps=$(trap -p)
+	assert_not_contains "$traps" "INT" "no INT trap"
+	assert_not_contains "$traps" "TERM" "no TERM trap"
+	assert_not_contains "$traps" "HUP" "no HUP trap"
+}
+
+_bs_assert_one_error_line() { # <tool> <step text>
+	local tool=$1
+	_bs_setup
+	_bs_break "$tool"
+	_bs_run
+	assert_eq 1 "$status" "$tool: exit code"
+	assert_eq 1 "$(_bs_error_lines | grep -c .)" "$tool: one error line: $out"
+	assert_contains "$out" "/v$BS_VERSION/dev-proxy-linux-amd64" "$tool: names the asset URL"
+	assert_contains "$out" "$2" "$tool: names the step"
+	assert_not_contains "$out" "stub-$tool-error" "$tool: the tool message is hidden"
+	assert_eq 0 "$(_bs_count "$BS_CACHE")" "$tool: no temp file left"
+}
+
+test_bootstrap_mkdir_failure_is_one_line() {
+	_bs_assert_one_error_line mkdir "cannot create the folder"
+}
+
+test_bootstrap_mktemp_failure_is_one_line() {
+	_bs_assert_one_error_line mktemp "cannot write to the folder"
+}
+
+test_bootstrap_chmod_failure_is_one_line() {
+	_bs_assert_one_error_line chmod "cannot make the binary executable"
+}
+
+test_bootstrap_mv_failure_is_one_line() {
+	_bs_assert_one_error_line mv "cannot move the binary"
+}
+
+test_bootstrap_prints_download_line_on_first_run_only() {
+	local status out
+	_bs_setup
+	_bs_run
+	assert_eq 0 "$status" "exit code: $out"
+	assert_eq 1 "$(printf '%s\n' "$out" | grep -c '^Downloading dev-proxy ')" "one download line"
+	assert_contains "$out" "Downloading dev-proxy $BS_VERSION for linux/amd64 (first run of this version)" "download line"
+	_bs_run
+	assert_eq 0 "$status" "second run: exit code: $out"
+	assert_not_contains "$out" "Downloading" "no line when the binary is cached"
 }
