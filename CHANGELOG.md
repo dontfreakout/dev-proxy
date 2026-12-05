@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.3.0-dev.1
+Pre-release. It is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:dev`), see [CONTRIBUTING.md](CONTRIBUTING.md).
+### Enhancements
+- Base image updated to nginx-proxy 1.11.8 (Debian 13, nginx 1.31.10, docker-gen 0.18.0). The upstream template is kept, with a dev-proxy override (`/app/dev-proxy.tmpl`) and three checked one-line edits. The build fails when an edit does not apply.
+- New `DEV_PROXY_IMAGE` environment variable for `start-proxy.sh`: runs another image, for example `DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:dev ./start-proxy.sh`
+- New root CAs are valid for 10 years (was 1024 days)
+- Expiring and expired root CAs are reported: in the container log, and by `start-proxy.sh` at start. An external root (for example a company CA) is reported as managed elsewhere. The warnings name the root's real file name when `ROOTCA` renames it. The README has the renewal steps.
+- Added tests (`tests/`, `make test`, `make diff-test`), CI guard scripts (`ci/`) and pull request and release workflows. Pre-releases go to GHCR only. Docker Hub receives only `X.Y.Z` and `latest`.
+- Added `docs/compatibility.md` and `CONTRIBUTING.md`
+### Bug fixes
+Image:
+- `/certs/` serves only the root certificate (`RootCa.crt`). `.key`, `.pem`, `.srl`, other files and missing paths return 404. Before, a key could be downloaded when its file mode allowed it, and a missing path returned the vhost page.
+- nginx reloads when the last app stops, and `/vhosts.json` is `[]` when there are no vhosts (before, `show-vhosts.sh --json` printed `{}` and exited with code 1)
+- On a start with no apps, the vhost page answers at once. In 1.2.12 the notify script failed with zero vhosts, so nginx kept its start configuration (port 80 only) until the first app started.
+- Fixed a stale shared certificate after containers start in quick succession. `shared.crt` and `shared.key` are now replaced by new files, runs of the notify script are serialized, and `ssl_object_cache_inheritable off` is set. The files are owned by root, with mode 0644 and 0600, when the container writes them. Owner and mode changes made on the host are lost when the certificate is made again.
+- A failed openssl step keeps the old certificate pair. When the new certificate cannot replace the old one, the old key comes back, so the live key and certificate always match.
+- A failed write of `/vhosts.json` is reported: the notify script still reloads nginx and exits with code 1.
+- The vhost page works offline: it uses the local Tailwind file instead of the CDN
+- `/app/show-vhosts.sh --json` no longer runs `{}` as a command
+
+`start-proxy.sh`:
+- A command after the options works (`./start-proxy.sh -s 8443 stop` started the proxy instead of stopping it)
+- `--network` and `--container` take a value
+- No GNU `getopt` needed: the script works with the bash 3.2 and BSD tools of macOS. The forms `-sV` and `--secure=V` work. A lone `--` is accepted, as before.
+- Rootful Podman gets ports 80 and 443
+- The Docker default HTTP port is 80 (was `080`)
+- The certs folder is created on the first start
+- No silent exit on the first start (when no container exists)
+- `uninstall` no longer creates the network first
+- `stop` (also in `uninstall` and `update`) shows the error of the engine when the container cannot be stopped, and exits with the engine's exit code. Before, it exited without a message.
+- `list` works without a TTY and with zero vhosts
+- Help text has colors only on a terminal (no literal `\033[1m`)
+- An unknown command word still starts the proxy, now with a warning
+- Update checks no longer ping google.com and no longer run at random. They print a note and never pull an image. Each request waits at most 1 second for a connection. When the script request fails (offline), the Docker Hub request is skipped.
+- Images are pulled only on the first start and on `update`
+- Self-update accepts only a valid stable script (checked with `bash -n` and its first `VERSION=` line) and replaces the file atomically. A pre-release script is told about the matching stable release.
+- Docker Hub tags are read with `page_size=100`. Pre-release tags are ignored.
+- Removed the `_migrate` function (no released version needed it)
+### Compatibility notes
+Restored from nginx-proxy 1.2.2, where 1.11.8 behaves differently:
+- request headers to apps, including `X-Forwarded-Host` with the port
+- `proxy_buffering off`
+- upstream keepalive is off by default (the label `com.github.nginx-proxy.nginx-proxy.keepalive` can turn it on)
+- a `ca.crt` file in the certs folder does not turn on client certificate checks for all vhosts
+- `TRUST_DOWNSTREAM_PROXY=true` is set in the image
+
+Accepted differences and known limitations:
+- Vhosts with `VIRTUAL_PROTO=grpc` get `grpc_set_header X-Real-IP` (1.2.2 did not set it)
+- The dev-proxy server for `localhost` and unknown hosts does not include these upstream opt-ins: QUIC `reuseport` with `ENABLE_HTTP3`, `ENABLE_PROXY_PROTOCOL` and the ACME location for unknown hosts
+- `X-Forwarded-Host` always trusts the incoming header (`TRUST_DOWNSTREAM_PROXY=false` does not change it)
+- GNU `getopt` extras that the old script accepted now exit with code 1: bundled flags such as `-hv`, abbreviated long options such as `--sec` and `--net`, `--` and `-`
+- The self-update through a symlink in `PATH` replaces the symlink with a regular file
+
 ## 1.2.12
 ### Bug fixes
 - Made the shared certificate acceptable to Safari and iOS ([#4](https://github.com/dontfreakout/dev-proxy/pull/4)):

@@ -1,0 +1,131 @@
+{{- /*
+     * dev-proxy override for the upstream nginx-proxy template /app/nginx.tmpl.
+     * docker-gen gets "/app/nginx.tmpl;/app/dev-proxy.tmpl": it parses both
+     * files and runs the first, and the "fallback_server" definition below
+     * replaces the upstream block of that name.
+     *
+     * The servers for unknown hosts and for localhost (the vhost page):
+     * - unknown host, HTTP and HTTPS: 301 to the vhost page;
+     * - localhost over HTTP: 301 to HTTPS when the shared cert exists, else
+     *   the vhost page;
+     * - localhost over HTTPS: the vhost page.
+     * They come first in the config, so nginx uses them for unknown hosts.
+     * No `default_server` on a listen (see the comment in nginx.tmpl).
+     */}}
+{{- define "fallback_server" }}
+    {{- $globals := . }}
+    {{- $certName := $globals.Env.AUTOCERT | default "shared" }}
+    {{- $rootCaName := $globals.Env.ROOTCA | default "RootCa" }}
+    {{- $certOk := and (exists (printf "/etc/nginx/certs/%s.crt" $certName)) (exists (printf "/etc/nginx/certs/%s.key" $certName)) }}
+    {{- $httpPort := $globals.config.external_http_port }}
+    {{- $httpsPort := $globals.config.external_https_port }}
+
+    {{- /* Target of the redirects to the vhost page */}}
+    {{- $vhostPage := printf "http://localhost:%s" $httpPort }}
+    {{- if $certOk }}
+        {{- $vhostPage = "https://localhost" }}
+        {{- if ne $httpsPort "443" }}
+            {{- $vhostPage = printf "https://localhost:%s" $httpsPort }}
+        {{- end }}
+    {{- end }}
+
+server {
+    server_name _; # This is just an invalid value which will never trigger on a real hostname.
+    server_tokens off;
+    listen {{ $httpPort }};
+    {{- if $globals.config.enable_ipv6 }}
+    listen [::]:{{ $httpPort }};
+    {{- end }}
+    {{ template "access_log" (dict "Enable" $globals.config.enable_access_log) }}
+
+    location / {
+        return 301 {{ $vhostPage }};
+    }
+}
+
+    {{- if $certOk }}
+server {
+    server_name _; # This is just an invalid value which will never trigger on a real hostname.
+    server_tokens off;
+    listen {{ $httpsPort }} ssl;
+        {{- if $globals.config.enable_ipv6 }}
+    listen [::]:{{ $httpsPort }} ssl;
+        {{- end }}
+        {{- if parseBool $globals.config.enable_http2 }}
+    http2 on;
+        {{- end }}
+    {{ template "access_log" (dict "Enable" $globals.config.enable_access_log) }}
+
+    ssl_session_cache shared:SSL:50m;
+    ssl_session_tickets off;
+    ssl_certificate /etc/nginx/certs/{{ $certName }}.crt;
+    ssl_certificate_key /etc/nginx/certs/{{ $certName }}.key;
+
+    location / {
+        return 301 {{ $vhostPage }};
+    }
+}
+    {{- end }}
+
+server {
+    server_name localhost;
+    server_tokens off;
+    listen {{ $httpPort }};
+    {{- if $globals.config.enable_ipv6 }}
+    listen [::]:{{ $httpPort }};
+    {{- end }}
+    {{ template "access_log" (dict "Enable" $globals.config.enable_access_log) }}
+    {{- if $certOk }}
+
+    location / {
+        return 301 {{ $vhostPage }};
+    }
+    {{- else }}
+    {{- template "dev_proxy_vhost_page" $rootCaName }}
+    {{- end }}
+}
+
+    {{- if $certOk }}
+server {
+    server_name localhost;
+    server_tokens off;
+    listen {{ $httpsPort }} ssl;
+        {{- if $globals.config.enable_ipv6 }}
+    listen [::]:{{ $httpsPort }} ssl;
+        {{- end }}
+        {{- if parseBool $globals.config.enable_http2 }}
+    http2 on;
+        {{- end }}
+    {{ template "access_log" (dict "Enable" $globals.config.enable_access_log) }}
+
+    ssl_session_cache shared:SSL:50m;
+    ssl_session_tickets off;
+    ssl_certificate /etc/nginx/certs/{{ $certName }}.crt;
+    ssl_certificate_key /etc/nginx/certs/{{ $certName }}.key;
+    {{- template "dev_proxy_vhost_page" $rootCaName }}
+}
+    {{- end }}
+{{- end }}
+
+{{- /* The vhost page: /app/html, never cached; $rootCaName is its argument */}}
+{{- define "dev_proxy_vhost_page" }}
+    {{- /* "." is the root name: the page serves only the root certificate under /certs/ */}}
+
+    root /app/html;
+    location = /certs/{{ . }}.crt {
+        alias /etc/nginx/certs/{{ . }}.crt;
+        {{- /* as "location /" in 1.2.12: after a renewal the browser gets the new root */}}
+        add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0";
+        add_header Pragma "no-cache";
+        expires off;
+    }
+    location ^~ /certs/ {
+        return 404;
+    }
+    location / {
+        try_files $uri /initial_loading_page.html =404;
+        add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0";
+        add_header Pragma "no-cache";
+        expires off;
+    }
+{{- end }}

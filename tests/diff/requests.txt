@@ -1,0 +1,9 @@
+http app.localhost /
+https app.localhost /
+https app.localhost /path?q=1
+https app.localhost / X-Forwarded-Host:client.example X-Forwarded-Proto:http
+https app.localhost /echo Connection:Upgrade Upgrade:websocket Sec-WebSocket-Version:13 Sec-WebSocket-Key:dGhlIHNhbXBsZSBub25jZQ==
+http unknown.localhost /
+https unknown.localhost /
+http localhost /
+https localhost /

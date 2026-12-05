@@ -4,21 +4,29 @@ set -e
 RETRY_INTERVAL=2
 RETRY_MAX=3
 
+# Prints the server names in the nginx configuration, one per line, without
+# localhost and 127.0.0.1. No names is a valid result (zero vhosts), but right
+# after the start docker-gen may not have written the configuration yet, so it
+# tries again while "nginx -T" fails or finds no names.
+# Returns 1 when "nginx -T" failed on the last try.
 function get_domains_with_retry() {
 	local retry_count=$RETRY_MAX
-	local domains
+	local config domains status
 
 	while [ "$retry_count" -gt 0 ]; do
-		# Retrieve a list of distinct server names from the nginx configuration.
-		domains=$(nginx -T 2>/dev/null | sed -nr "s/^\s+server_name\s+([^_ ]+)\s*;/\1/p" | uniq)
+		status=0
+		domains=
+		if config=$(nginx -T 2>/dev/null); then
+			# Retrieve a list of distinct server names from the nginx configuration.
+			# Remove localhost from the list, if present.
+			domains=$(echo "$config" | sed -nr "s/^\s+server_name\s+([^_ ]+)\s*;/\1/p" | uniq |
+				grep -v -E '^(localhost|127\.0\.0\.1)$' || true)
+		else
+			status=1
+		fi
 
-		# Remove localhost from the list, if present.
-		domains=$(echo "$domains" | grep -v -E '^(localhost|127\.0\.0\.1)$')
-
-		# If domains found (not empty after removing whitespace), return them
-		if [ -n "${domains//[:space:]}" ]; then
-			echo "$domains"
-			return 0
+		if [ "$status" -eq 0 ] && [ -n "$domains" ]; then
+			break
 		fi
 
 		# Decrement retry count and wait before retrying
@@ -28,25 +36,31 @@ function get_domains_with_retry() {
 		fi
 	done
 
-	# All retries exhausted
-	return 1
+	if [ "$status" -ne 0 ]; then
+		echo "show-vhosts.sh: nginx -T failed: cannot read the nginx configuration" >&2
+		return 1
+	fi
+	if [ -n "$domains" ]; then
+		echo "$domains"
+	fi
 }
 
+# One server name per line. With no names (or when nginx -T fails) it prints
+# the message of 1.2.12 on stdout and returns 1: other launchers check it.
 function list_domains() {
 	local domains
 
-	if domains=$(get_domains_with_retry); then
-		echo "$domains"
-	else
+	if ! domains=$(get_domains_with_retry) || [ -z "$domains" ]; then
 		echo "No server names found in the nginx configuration."
 		return 1
 	fi
+	echo "$domains"
 }
 
 function print() {
 	local domains
 
-	if ! domains=$(get_domains_with_retry); then
+	if ! domains=$(get_domains_with_retry) || [ -z "$domains" ]; then
 		echo "No server names found in the nginx configuration."
 		return 1
 	fi
@@ -57,7 +71,7 @@ function print() {
 	echo "$domains" | \
 	awk -F'.' '{ print $(NF-1) "." $NF "\t" $0 }' | \
 	sort -k1,1 | \
-	awk -v PROTOCOL=$PROTOCOL -v PORT=$PORT -F'\t' 'BEGIN {
+	awk -v PROTOCOL="$PROTOCOL" -v PORT="$PORT" -F'\t' 'BEGIN {
 		GREEN="\033[1;32m"
 		NC="\033[0m"
 	}
@@ -73,13 +87,11 @@ function print() {
 	} END{ print y }' # END clause to ensure the last part is also printed out.
 }
 
+# A JSON array; "[]" when there are no server names.
 function print_json() {
 	local domains
 
-	if ! domains=$(get_domains_with_retry); then
-		echo "{}"
-		return 1
-	fi
+	domains=$(get_domains_with_retry) || return 1
 
 	# Process the list of server names and format as JSON [{"name": "example.com", "url": "$PROTOCOL://example.com:$PORT"}]
 	echo "$domains" | jq -R -s -c '
@@ -87,7 +99,7 @@ function print_json() {
 		{
 			"name": .,
 			"url": "'"$PROTOCOL"'://\(.)'"$PORT"'"
-		}] ' 2>/dev/null || {}
+		}] '
 }
 
 if [ -n "$HTTPS_PORT" ]; then
@@ -100,7 +112,7 @@ fi
 
 # print the list of server names, if it fails, try again after N seconds (dont output error on first try)
 if [ "$1" == "--list" ]; then
-	list_domains
+	list_domains || exit 1
 	exit 0
 fi
 
