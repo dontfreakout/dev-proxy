@@ -13,24 +13,33 @@ import (
 
 const defaultDockerHost = "unix:///var/run/docker.sock"
 
-// DockerHost resolves the Docker endpoint like the docker command does:
-// DOCKER_HOST, else DOCKER_CONTEXT, else currentContext of the config file.
-// The second result is the name of the non-default context that selected the
-// endpoint, or an empty string. Only unix:// hosts are supported.
+// DockerHost resolves the Docker endpoint like the docker command does. The
+// order is: DOCKER_CONTEXT (it overrides DOCKER_HOST), else DOCKER_HOST, else
+// currentContext of the config file, else the default socket. The context
+// name "default" means the default endpoint: DOCKER_HOST when it is set, else
+// the default socket. The second result is the name of the non-default
+// context that selected the endpoint, or an empty string. Only unix:// hosts
+// are supported.
 func DockerHost(sys System) (host, context string, err error) {
-	if h := sys.Getenv("DOCKER_HOST"); h != "" {
-		host, err = checkUnix(h)
-		return host, "", err
-	}
 	cfgDir := sys.Getenv("DOCKER_CONFIG")
 	if cfgDir == "" {
 		cfgDir = filepath.Join(sys.Home, ".docker")
 	}
 	name := sys.Getenv("DOCKER_CONTEXT")
 	if name == "" {
+		if h := sys.Getenv("DOCKER_HOST"); h != "" {
+			host, err = checkUnix(h)
+			return host, "", err
+		}
 		name, err = currentContext(sys, cfgDir)
 		if err != nil {
 			return "", "", err
+		}
+	}
+	if name == "default" {
+		if h := sys.Getenv("DOCKER_HOST"); h != "" {
+			host, err = checkUnix(h)
+			return host, "", err
 		}
 	}
 	if name == "" || name == "default" {
