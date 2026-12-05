@@ -416,3 +416,69 @@ test_tags_flags_invalid_value_fails() {
 		"$CHECK_TAGS" v1.4.0-dev.1 --dev maybe >/dev/null 2>&1 || status=$?
 	assert_ne 0 "$status" "exit code"
 }
+
+# Writes a bootstrap in $T/start-proxy.sh. <lines> are the checksum lines.
+_mk_bootstrap() { # <version> <lines>
+	_mk_root "$1" "$1"
+	printf '#!/usr/bin/env bash\nVERSION=%s\n%s\necho ok\n' "$1" "$2" >"$T/start-proxy.sh"
+}
+
+_ZERO=0000000000000000000000000000000000000000000000000000000000000000
+_GOOD_SUMS="SHA256_linux_amd64=$_ZERO
+SHA256_linux_arm64=$_ZERO
+SHA256_darwin_amd64=$_ZERO
+SHA256_darwin_arm64=$_ZERO"
+
+test_version_bootstrap_needs_checksums() {
+	local T status=0
+	_mk_bootstrap 1.3.0 "$_GOOD_SUMS"
+	"$CHECK_VERSION" --root "$T" --bootstrap >/dev/null
+	assert_eq 0 $? "exit code with four checksum lines"
+	_mk_bootstrap 1.3.0 "SHA256_linux_amd64=$_ZERO"
+	"$CHECK_VERSION" --root "$T" --bootstrap >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code with one checksum line"
+	status=0
+	_mk_root 1.3.0 1.3.0
+	"$CHECK_VERSION" --root "$T" --bootstrap >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code without checksum lines"
+	# Without --bootstrap the lines do not matter.
+	"$CHECK_VERSION" --root "$T" >/dev/null
+	assert_eq 0 $? "exit code without the option"
+}
+
+test_version_bootstrap_rejects_bad_hex() {
+	local T status bad
+	for bad in "${_ZERO}0" "${_ZERO%0}" "${_ZERO%00}AB" "${_ZERO%00}zz" "\"$_ZERO\""; do
+		status=0
+		_mk_bootstrap 1.3.0 "SHA256_linux_amd64=$_ZERO
+SHA256_linux_arm64=$_ZERO
+SHA256_darwin_amd64=$_ZERO
+SHA256_darwin_arm64=$bad"
+		"$CHECK_VERSION" --root "$T" --bootstrap >/dev/null 2>&1 || status=$?
+		assert_ne 0 "$status" "exit code for: $bad"
+	done
+}
+
+test_version_bootstrap_rejects_wrong_order() {
+	local T status=0
+	_mk_bootstrap 1.3.0 "SHA256_linux_arm64=$_ZERO
+SHA256_linux_amd64=$_ZERO
+SHA256_darwin_amd64=$_ZERO
+SHA256_darwin_arm64=$_ZERO"
+	"$CHECK_VERSION" --root "$T" --bootstrap >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code with swapped lines"
+	status=0
+	_mk_root 1.3.0 1.3.0
+	printf '#!/usr/bin/env bash\nVERSION=1.3.0\nX=1\n%s\n' "$_GOOD_SUMS" >"$T/start-proxy.sh"
+	"$CHECK_VERSION" --root "$T" --bootstrap >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code with a line between"
+}
+
+test_version_bootstrap_file_option() {
+	local T
+	_mk_root 1.3.0 1.3.0
+	mkdir "$T/launcher"
+	printf '#!/usr/bin/env bash\nVERSION=1.3.0\n%s\n' "$_GOOD_SUMS" >"$T/launcher/bootstrap.sh"
+	"$CHECK_VERSION" --root "$T" --bootstrap --file launcher/bootstrap.sh >/dev/null
+	assert_eq 0 $? "exit code with --file"
+}

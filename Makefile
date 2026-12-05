@@ -7,15 +7,18 @@ SHELLCHECK_IMAGE := docker.io/koalaman/shellcheck:v0.11.0
 # Without a container engine: make lint SHELLCHECK=shellcheck (a local binary;
 # other versions may report other warnings).
 SHELLCHECK ?=
-LINT_FILES := start-proxy.sh $(wildcard src/*.sh src/build/*.sh ci/*.sh) $(shell find tests -name '*.sh' -not -path 'tests/fixtures/*' | sort)
+LINT_FILES := start-proxy.sh launcher/bootstrap.sh $(wildcard src/*.sh src/build/*.sh ci/*.sh) $(shell find tests -name '*.sh' -not -path 'tests/fixtures/*' | sort)
 
 .DEFAULT_GOAL := help
-.PHONY: help build lint test-unit test diff-test launcher test-go
+.PHONY: help build lint test-unit test diff-test launcher test-go release-checksums
 
 # Go targets: let Go download the toolchain that go.mod names.
 export GOTOOLCHAIN ?= auto
-# The first line with VERSION= of start-proxy.sh, parsed like ci/check-version.sh does.
-VERSION = $(shell grep -m 1 "VERSION=" start-proxy.sh | cut -d = -f 2 | tr -d '"')
+# The bootstrap that "release-checksums" updates. VERSION is its first line with
+# VERSION=, parsed like ci/check-version.sh does.
+BOOTSTRAP ?= start-proxy.sh
+VERSION = $(shell grep -m 1 "VERSION=" $(BOOTSTRAP) | cut -d = -f 2 | tr -d '"')
+RELEASE_LDFLAGS = -s -w -X github.com/dontfreakout/dev-proxy/internal/buildinfo.Version=$(VERSION)
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "\033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -32,6 +35,23 @@ endif
 
 launcher: ## Build the Go launcher build/dev-proxy for this host
 	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/dontfreakout/dev-proxy/internal/buildinfo.Version=$(VERSION)" -o build/dev-proxy ./cmd/dev-proxy
+
+release-checksums: ## Build the four release binaries in build/release and write their SHA-256 into BOOTSTRAP (default start-proxy.sh)
+	@set -e; mkdir -p build/release; \
+	for p in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do \
+		os=$${p%_*}; arch=$${p#*_}; \
+		echo "build $$os/$$arch"; \
+		GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(RELEASE_LDFLAGS)" -o build/release/dev-proxy-$$os-$$arch ./cmd/dev-proxy; \
+	done; \
+	sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$$1"; else shasum -a 256 "$$1"; fi | cut -d ' ' -f 1; }; \
+	awk -v a="$$(sum build/release/dev-proxy-linux-amd64)" -v b="$$(sum build/release/dev-proxy-linux-arm64)" \
+		-v c="$$(sum build/release/dev-proxy-darwin-amd64)" -v d="$$(sum build/release/dev-proxy-darwin-arm64)" \
+		'BEGIN { split("linux_amd64 linux_arm64 darwin_amd64 darwin_arm64", k, " "); v[1] = a; v[2] = b; v[3] = c; v[4] = d } \
+		 !seen && /VERSION=/ { seen = 1; at = NR; print; next } \
+		 seen && NR > at && NR <= at + 4 { print "SHA256_" k[NR - at] "=" v[NR - at]; next } \
+		 { print }' $(BOOTSTRAP) >build/release/bootstrap.new; \
+	cat build/release/bootstrap.new >$(BOOTSTRAP); \
+	echo "updated $(BOOTSTRAP)"
 
 test-go: ## Run the Go unit tests
 	go test ./...
