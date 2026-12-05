@@ -29,6 +29,7 @@ _load() {
 	PATH=$UNIT_TMP/bin
 	export ENGINE_LOG=$UNIT_TMP/engine.log CURL_LOG=$UNIT_TMP/curl.log
 	: >"$ENGINE_LOG"
+	rm -f "$ENGINE_LOG.removed"
 	: >"$CURL_LOG"
 
 	export XDG_CONFIG_HOME=$UNIT_TMP/config
@@ -64,8 +65,11 @@ _stub() { # <name>
 
 # Engine stub <name> (podman or docker). It logs the arguments of every call
 # (one line) in $ENGINE_LOG. Its state comes from exported variables:
-#   STUB_CONTAINER     empty: no container; else its state (running, exited)
+#   STUB_CONTAINER     empty: no container; else its state (running, exited);
+#                      the container is gone after "rm"
 #   STUB_LABEL         version label of the container (default 1.2.12)
+#   STUB_ENV           environment of the container (lines NAME=value),
+#                      the answer to "inspect" of .Config.Env
 #   STUB_NETWORK       empty: no network
 #   STUB_EXEC_OUTPUT   output of "exec"
 #   STUB_EXEC_ERROR    error output (stderr) of "exec"
@@ -79,13 +83,14 @@ _stub_engine() { # <name>
 echo "$*" >>"$ENGINE_LOG"
 case "$1" in
 inspect | container)
-	if [ -z "${STUB_CONTAINER-}" ]; then
+	if [ -z "${STUB_CONTAINER-}" ] || [ -e "$ENGINE_LOG.removed" ]; then
 		echo "Error: no such container" >&2
 		exit 125
 	fi
 	case "$*" in
 	*State.Status*) echo "$STUB_CONTAINER" ;;
 	*Labels.version*) echo "${STUB_LABEL:-1.2.12}" ;;
+	*.Config.Env*) [ -z "${STUB_ENV-}" ] || echo "$STUB_ENV" ;;
 	esac
 	;;
 network)
@@ -98,6 +103,9 @@ exec)
 	[ -z "${STUB_EXEC_ERROR-}" ] || echo "$STUB_EXEC_ERROR" >&2
 	[ -z "${STUB_EXEC_OUTPUT-}" ] || echo "$STUB_EXEC_OUTPUT"
 	exit "${STUB_EXEC_STATUS:-0}"
+	;;
+rm)
+	: >"$ENGINE_LOG.removed"
 	;;
 stop)
 	[ -z "${STUB_STOP_ERROR-}" ] || echo "$STUB_STOP_ERROR" >&2
@@ -537,12 +545,12 @@ test_update_pulls_once_and_replaces_script() {
 	_require_script_path
 	_stub_engine docker
 	_stub_curl
-	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=9.1.0\necho new script'
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.2.12\necho new script'
 	_check_socket() { :; }
 	_run main update -c dp-unit-proxy -n dp_unit_net
 	assert_eq 0 "$status" "exit code; output: $out"
-	assert_line "$out" "Script updated to version 9.1.0" "message"
-	assert_eq "VERSION=9.1.0" "$(grep -m1 'VERSION=' "$SCRIPT_PATH")" "script replaced"
+	assert_line "$out" "Script updated to version 1.2.12" "message"
+	assert_eq "VERSION=1.2.12" "$(grep -m1 'VERSION=' "$SCRIPT_PATH")" "script replaced"
 	[ -x "$SCRIPT_PATH" ] || fail "new script is not executable"
 	assert_eq 1 "$(_count_calls "pull ")" "one pull; calls: $(cat "$ENGINE_LOG")"
 	pull=$(_first_call "pull dontfreakout/dev-proxy:latest")
@@ -550,6 +558,87 @@ test_update_pulls_once_and_replaces_script() {
 	[ "$pull" -gt 0 ] && [ "$run" -gt "$pull" ] ||
 		fail "pull (line $pull) must come before run (line $run): $(cat "$ENGINE_LOG")"
 	echo "ok: pull before run"
+}
+
+# "update" keeps the ports of the old container when no option or variable
+# gives them. The new script of an old container needs no hand-over here:
+# the master script has version 1.2.12.
+_update_ports_setup() {
+	_load
+	_stub_engine "${1:-docker}"
+	_stub_curl
+	_check_socket() { :; }
+	export STUB_CONTAINER=running STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.2.12'
+}
+
+test_update_keeps_container_ports() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=$'HTTP_PORT=18080\nHTTPS_PORT=18443\nAUTOCERT=shared'
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 18080:18080 -p 18443:18443 -e HTTP_PORT=18080 -e HTTPS_PORT=18443" "ports of the old container"
+}
+
+test_update_keeps_raw_port_value() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=$'HTTP_PORT=080\nHTTPS_PORT=443'
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 080:080" "raw value in -p"
+	assert_contains "$(cat "$ENGINE_LOG")" "-e HTTP_PORT=080" "raw value in -e"
+}
+
+test_update_option_wins_over_container_port() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=$'HTTP_PORT=18080\nHTTPS_PORT=18443'
+	_run main update -c dp-unit-proxy -n dp_unit_net -s 9443
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 18080:18080 -p 9443:9443" "option for one port, container for the other"
+}
+
+test_update_env_port_counts_as_given() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=$'HTTP_PORT=18080\nHTTPS_PORT=18443'
+	export SECURE_PORT=7443
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 7443:7443" "the variable wins"
+}
+
+test_update_without_port_env_uses_defaults() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=AUTOCERT=shared
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 80:80 -p 443:443" "default ports"
+}
+
+test_update_empty_port_env_uses_default() {
+	local out status
+	_update_ports_setup
+	export STUB_ENV=$'HTTP_PORT=\nHTTPS_PORT='
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 80:80 -p 443:443" "default ports"
+}
+
+test_start_ignores_container_ports() {
+	local out status
+	_load
+	_stub_engine docker
+	_stub_curl
+	_check_socket() { :; }
+	_check_for_updates() { :; }
+	export STUB_ENV=$'HTTP_PORT=18080\nHTTPS_PORT=18443'
+	_run main start -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_not_contains "$(cat "$ENGINE_LOG")" ".Config.Env" "no read of the container environment"
+	assert_contains "$(cat "$ENGINE_LOG")" "-p 80:80 -p 443:443" "default ports"
 }
 
 # A failed download keeps the old script, and the image update goes on.
@@ -581,6 +670,189 @@ test_update_script_needs_a_file() {
 	assert_eq 0 "$status" "exit code; output: $out"
 	assert_contains "$out" "Could not update the script" "error message"
 	[ ! -e "$SCRIPT_PATH" ] || fail "a file was created"
+}
+
+############################### Hand-over #####################################
+
+# A new script that records its --prepare-update calls in $UNIT_TMP/prepare
+# (all its arguments) and exits with <status> there. Its body uses shell builtins only.
+_handover_body() { # <version> [prepare status]
+	# shellcheck disable=SC2016 # the body expands $1 when it runs
+	printf '#!/usr/bin/env bash\nVERSION=%s\nif [ "${1-}" = --prepare-update ]; then\n\techo "$*" >>"%s/prepare"\n\texit %s\nfi\n' \
+		"$1" "$UNIT_TMP" "${2:-0}"
+}
+
+# Common setup of the hand-over tests. _handover records and returns.
+_handover_setup() { # <version> [prepare status]
+	_load
+	_require_script_path
+	_stub_engine docker
+	_stub_curl
+	: >"$UNIT_TMP/prepare"
+	STUB_BODY=$(_handover_body "$@")
+	export STUB_BODY
+	_check_socket() { :; }
+	_handover() { echo "DEV_PROXY_HANDOVER=1 ${MAIN_ARGS[*]+"${MAIN_ARGS[*]}"}" >"$UNIT_TMP/handover"; }
+}
+
+test_prepare_update_option_exits_zero() {
+	local out status
+	_load
+	_stub_engine docker
+	_run main --prepare-update
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "" "$out" "no output"
+	assert_eq "" "$(cat "$ENGINE_LOG")" "no engine call"
+	# The original arguments follow it: they never cause a usage error.
+	_run main --prepare-update update -c x
+	assert_eq 0 "$status" "exit code with arguments; output: $out"
+	assert_eq "" "$out" "no output with arguments"
+	assert_eq "" "$(cat "$ENGINE_LOG")" "no engine call with arguments"
+}
+
+test_prepare_update_not_in_usage() {
+	_load
+	assert_not_contains "$(_usage)" "prepare-update" "usage"
+}
+
+test_is_newer_version() {
+	_load
+	_is_newer_version 1.3.0 1.3.0-dev.2 || fail "1.3.0 is newer than 1.3.0-dev.2"
+	_is_newer_version 1.3.1 1.3.0 || fail "1.3.1 is newer than 1.3.0"
+	! _is_newer_version 1.3.0 1.3.0 || fail "1.3.0 is not newer than 1.3.0"
+	! _is_newer_version 1.2.12 1.3.0-dev.2 || fail "1.2.12 is not newer than 1.3.0-dev.2"
+	_is_newer_version 1.4.0 1.3.0-dev.2 || fail "1.4.0 is newer than 1.3.0-dev.2"
+}
+
+test_update_hands_over_to_newer_version() {
+	local out status log
+	_handover_setup 9.1.0
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "VERSION=9.1.0" "$(grep -m1 'VERSION=' "$SCRIPT_PATH")" "script replaced"
+	assert_eq 1 "$(awk 'END { print NR }' "$UNIT_TMP/prepare")" "one prepare call"
+	assert_eq "--prepare-update update -c dp-unit-proxy -n dp_unit_net" "$(cat "$UNIT_TMP/prepare")" "prepare call with the original arguments"
+	assert_eq "DEV_PROXY_HANDOVER=1 update -c dp-unit-proxy -n dp_unit_net" "$(cat "$UNIT_TMP/handover")" "hand-over"
+	assert_line "$out" "Script updated to version 9.1.0" "message"
+	# Whole engine calls: "inspect" calls may be there, nothing that changes.
+	for log in "stop " "rm " "network rm " "pull " "run "; do
+		assert_eq 0 "$(_count_calls "$log")" "no '${log% }' call; calls: $(cat "$ENGINE_LOG")"
+	done
+}
+
+test_update_handover_keeps_argument_forms() {
+	local out status
+	_handover_setup 9.1.0
+	_run main --secure=8443 -c dp-unit-proxy update -n dp_unit_net -i8080
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "DEV_PROXY_HANDOVER=1 --secure=8443 -c dp-unit-proxy update -n dp_unit_net -i8080" "$(cat "$UNIT_TMP/handover")" "arguments"
+}
+
+# The real exec replaces only the _run subshell. The body uses builtins only
+# (the PATH holds no other tools).
+test_update_handover_real_exec() {
+	local out status
+	_load
+	_require_script_path
+	_stub_engine docker
+	_stub_curl
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=9.1.0\n[ "${1-}" = --prepare-update ] && exit 0\necho "new: $DEV_PROXY_HANDOVER $*"'
+	_check_socket() { :; }
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_line "$out" "new: 1 update -c dp-unit-proxy -n dp_unit_net" "new script ran"
+}
+
+test_update_failed_prepare_keeps_script() {
+	local out status before
+	_handover_setup 9.1.0 1
+	before=$(cat "$SCRIPT_PATH")
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "$before" "$(cat "$SCRIPT_PATH")" "old script kept"
+	assert_eq "start-proxy.sh" "$(_files_in "$UNIT_TMP/self")" "no temporary file"
+	assert_contains "$out" "Could not prepare version 9.1.0: kept version $VERSION." "message"
+	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
+	assert_eq 1 "$(_count_calls "pull ")" "one pull; calls: $(cat "$ENGINE_LOG")"
+	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
+}
+
+# No INT/TERM trap stays after the prepare call (success or failure).
+test_update_leaves_no_signal_trap() {
+	local out status
+	_handover_setup 9.1.0
+	_check() { _update_script; trap -p INT TERM; }
+	_run _check
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_not_contains "$out" "trap --" "trap after a prepare that succeeds"
+	_handover_setup 9.1.0 1
+	_run _check
+	assert_not_contains "$out" "trap --" "trap after a prepare that fails"
+}
+
+# Ctrl-C during the prepare call removes the temporary file and ends the run.
+test_update_interrupt_during_prepare_cleans_up() {
+	local out status
+	_handover_setup 9.1.0
+	# shellcheck disable=SC2016 # the body expands $PPID when it runs
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=9.1.0\nif [ "${1-}" = --prepare-update ]; then\n\tkill -INT $PPID\n\texit 0\nfi'
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 130 "$status" "exit code; output: $out"
+	assert_eq "start-proxy.sh" "$(_files_in "$UNIT_TMP/self")" "no temporary file"
+	assert_eq 0 "$(_count_calls "run -d ")" "proxy not started"
+	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
+}
+
+test_update_older_version_no_handover() {
+	local out status
+	_handover_setup 1.2.12
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "VERSION=1.2.12" "$(grep -m1 'VERSION=' "$SCRIPT_PATH")" "script replaced"
+	assert_eq 0 "$(awk 'END { print NR }' "$UNIT_TMP/prepare")" "no prepare call"
+	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
+	assert_eq 1 "$(_count_calls "pull ")" "one pull; calls: $(cat "$ENGINE_LOG")"
+	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
+}
+
+test_update_with_handover_env_skips_download() {
+	local out status
+	_handover_setup 9.1.0
+	export DEV_PROXY_HANDOVER=1
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	unset DEV_PROXY_HANDOVER
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_not_contains "$(cat "$CURL_LOG")" "$SCRIPT_URL" "master not asked"
+	assert_eq 1 "$(_count_calls "pull ")" "one pull; calls: $(cat "$ENGINE_LOG")"
+	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
+}
+
+test_update_from_stdin_no_handover() {
+	local out status
+	_handover_setup 9.1.0
+	SCRIPT_PATH=$UNIT_TMP/self/bash
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$out" "Could not update the script" "message"
+	assert_not_contains "$(cat "$CURL_LOG")" "$SCRIPT_URL" "master not asked"
+	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
+	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
+}
+
+test_update_unwritable_dir_no_handover() {
+	local out status T=$UNIT_TMP/ro
+	_handover_setup 9.1.0
+	mkdir "$T"
+	cp "$SCRIPT_PATH" "$T/start-proxy.sh"
+	SCRIPT_PATH=$T/start-proxy.sh
+	chmod 555 "$T"
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	chmod 755 "$T"
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$out" "Cannot write to the directory $T." "message"
+	assert_contains "$out" "Could not update the script: kept version" "message"
+	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
+	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
 }
 
 test_start_starts_stopped_container() {
@@ -739,12 +1011,20 @@ test_newest_stable_edge_cases() {
 	assert_eq "" "$out" "empty input"
 }
 
+# The download path of "update": _download_temp, then _install_downloaded (it
+# renames the temporary file over SCRIPT_PATH). Sets SCRIPT_PATH to <dest>.
+_download_to() { # <url> <dest>
+	SCRIPT_PATH=$2
+	_download_temp "$1" "$2" || return 1
+	_install_downloaded "$(_script_version "$TMP_SCRIPT")" >/dev/null
+}
+
 test_download_rejects_html() {
 	local out status
 	_load
 	_stub_curl
 	export STUB_BODY='<html>'
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code; output: $out"
 	[ ! -e "$UNIT_TMP/dest" ] || fail "dest written"
 	echo "ok: dest not written"
@@ -755,7 +1035,7 @@ test_download_rejects_dev_version() {
 	_load
 	_stub_curl
 	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0-dev.1\necho ok'
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code; output: $out"
 	[ ! -e "$UNIT_TMP/dest" ] || fail "dest written"
 	echo "ok: dest not written"
@@ -766,7 +1046,7 @@ test_download_rejects_syntax_error() {
 	_load
 	_stub_curl
 	export STUB_BODY=$'VERSION=1.4.0\nif then'
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code; output: $out"
 	[ ! -e "$UNIT_TMP/dest" ] || fail "dest written"
 	echo "ok: dest not written"
@@ -778,10 +1058,10 @@ test_download_rejects_missing_or_late_version() {
 	_load
 	_stub_curl
 	export STUB_BODY=$'#!/usr/bin/env bash\necho ok'
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code without VERSION=; output: $out"
 	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0-dev.1\nVERSION=1.4.0'
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code for a pre-release in the first VERSION= line; output: $out"
 	[ ! -e "$UNIT_TMP/dest" ] || fail "dest written"
 	echo "ok: dest not written"
@@ -793,7 +1073,7 @@ test_download_accepts_valid() {
 	_stub_curl
 	mkdir "$T"
 	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0\necho ok'
-	_run _download_script u "$T/dest"
+	_run _download_to u "$T/dest"
 	assert_eq 0 "$status" "exit code; output: $out"
 	grep -q 'VERSION=1.4.0' "$T/dest" || fail "content"
 	[ -x "$T/dest" ] || fail "dest is not executable"
@@ -808,7 +1088,7 @@ test_download_temp_file_is_next_to_dest() {
 	_stub_curl
 	mkdir "$T"
 	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0\necho ok'
-	_run _download_script u "$T/dest"
+	_run _download_to u "$T/dest"
 	assert_eq 0 "$status" "exit code; output: $out"
 	tmp=$(awk '{ print $5 }' "$CURL_LOG")
 	case "$tmp" in
@@ -826,7 +1106,7 @@ test_download_unwritable_dir_prints_one_line() {
 	echo old >"$T/dest"
 	chmod 555 "$T"
 	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0\necho ok'
-	_run _download_script u "$T/dest"
+	_run _download_to u "$T/dest"
 	chmod 755 "$T"
 	assert_eq 1 "$status" "exit code; output: $out"
 	assert_eq "Cannot write to the directory $T." "$out" "message"
@@ -839,7 +1119,7 @@ test_download_curl_failure() {
 	_load
 	_stub_curl
 	export STUB_CURL_STATUS=22
-	_run _download_script u "$UNIT_TMP/dest"
+	_run _download_to u "$UNIT_TMP/dest"
 	assert_ne 0 "$status" "exit code; output: $out"
 	[ ! -e "$UNIT_TMP/dest" ] || fail "dest written"
 	echo "ok: dest not written"
@@ -852,10 +1132,31 @@ test_download_failure_keeps_existing_file() {
 	mkdir "$UNIT_TMP/dir"
 	echo old >"$UNIT_TMP/dir/start-proxy.sh"
 	export STUB_BODY='<html>'
-	_run _download_script u "$UNIT_TMP/dir/start-proxy.sh"
+	_run _download_to u "$UNIT_TMP/dir/start-proxy.sh"
 	assert_ne 0 "$status" "exit code; output: $out"
 	assert_eq old "$(cat "$UNIT_TMP/dir/start-proxy.sh")" "old file kept"
 	assert_eq start-proxy.sh "$(_files_in "$UNIT_TMP/dir")" "no temporary file left"
+}
+
+# A failed rename removes the temporary file and keeps the old script.
+test_install_downloaded_failure_keeps_old_file() {
+	local out status T=$UNIT_TMP/t
+	_load
+	_stub_curl
+	mkdir "$T"
+	echo old >"$T/start-proxy.sh"
+	SCRIPT_PATH=$T/start-proxy.sh
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.4.0\necho ok'
+	_download_temp u "$SCRIPT_PATH"
+	[ -f "$TMP_SCRIPT" ] || fail "no temporary file"
+	# The tool is a link to the host tool: remove it before the stub.
+	rm -f "$UNIT_TMP/bin/mv"
+	_stub mv <<<'exit 1'
+	_run _install_downloaded 1.4.0
+	assert_eq 1 "$status" "exit code; output: $out"
+	assert_contains "$out" "Could not update the script: kept version $VERSION." "message"
+	assert_eq old "$(cat "$T/start-proxy.sh")" "old file kept"
+	assert_eq start-proxy.sh "$(_files_in "$T")" "temporary file removed"
 }
 
 test_script_check_reports_newer_master() {
@@ -1107,6 +1408,15 @@ test_start_warns_about_root_ca() {
 test_first_version_line_is_canonical() {
 	_load
 	assert_eq "VERSION=$VERSION" "$(grep -m1 'VERSION=' "$SCRIPT_UNDER_TEST")" "first VERSION= line"
+}
+
+# "sh start-proxy.sh" on macOS is bash 3.2 in POSIX mode: it rejects
+# constructs such as "< <(...)". (Bash 5.1 and newer accept them: the macOS
+# CI job catches it.)
+test_script_parses_in_posix_mode() {
+	local out status
+	_run "$BASH" --posix -n "$SCRIPT_UNDER_TEST"
+	assert_eq 0 "$status" "exit code; output: $out"
 }
 
 test_executed_script_runs_main() {

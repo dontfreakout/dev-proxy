@@ -195,3 +195,224 @@ test_repo_versions_consistent() {
 	"$CHECK_VERSION"
 	assert_eq 0 $? "exit code"
 }
+
+CHECK_BRANCH=$DP_REPO/ci/check-branch.sh
+TAG_FLAGS=$DP_REPO/ci/tag-flags.sh
+
+_flags() { # <ref> <tag>...: prints the output of tag-flags.sh for the tags
+	local ref=$1
+	shift
+	printf '%s\n' "$@" | "$TAG_FLAGS" "$ref"
+}
+
+test_tag_flags_highest_stable() {
+	assert_eq "latest=true
+dev=false" "$(_flags v1.3.1 v1.2.12 v1.3.0 v1.4.0-dev.1)" "flags"
+}
+
+test_tag_flags_older_line() {
+	assert_eq "latest=false
+dev=false" "$(_flags v1.3.1 v1.3.0 v1.4.0)" "flags"
+}
+
+test_tag_flags_prerelease_highest() {
+	assert_eq "latest=false
+dev=true" "$(_flags v1.4.0-dev.1 v1.3.0)" "flags"
+}
+
+test_tag_flags_prerelease_older_line() {
+	assert_eq "latest=false
+dev=false" "$(_flags v1.3.1-dev.1 v1.3.0 v1.4.0-dev.2)" "flags"
+}
+
+test_tag_flags_stable_after_its_dev() {
+	assert_eq "latest=true
+dev=true" "$(_flags v1.4.0 v1.4.0-dev.3 v1.3.0)" "flags"
+}
+
+test_tag_flags_numeric_dev_order() {
+	assert_eq "latest=false
+dev=false" "$(_flags v1.4.0-dev.9 v1.4.0-dev.10)" "flags"
+	assert_eq "latest=false
+dev=true" "$(_flags v1.4.0-dev.10 v1.4.0-dev.9)" "flags"
+}
+
+test_tag_flags_ignores_other_names() {
+	assert_eq "latest=true
+dev=true" "$(_flags v1.3.0 latest foo v1.3.0 v1.3.0-rc1 v1.3)" "flags"
+}
+
+test_tag_flags_numeric_version_order() {
+	assert_eq "latest=false
+dev=false" "$(_flags v1.9.0 v1.10.0)" "flags"
+}
+
+# Makes $UNIT_TMP/work with a bare remote "origin". Branches: master (m1),
+# develop (m1 d1), release/1.3.x (m1 r1), feature/x (m1 f1). Sets $W. Git
+# does not read the user's config here.
+_mk_repo() {
+	export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
+	export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+	export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+	W=$UNIT_TMP/work
+	git init -q --bare "$UNIT_TMP/remote.git"
+	git init -q "$W"
+	cd "$W" || return 1
+	git remote add origin "$UNIT_TMP/remote.git"
+	git checkout -q -b master
+	git commit -q --allow-empty -m m1
+	local b
+	for b in develop release/1.3.x feature/x; do
+		git checkout -q -b "$b" master
+		git commit -q --allow-empty -m "c-$b"
+	done
+	git push -q origin master develop release/1.3.x feature/x
+	git fetch -q origin
+}
+
+_branch_status() { # <args...>: runs check-branch in $W, sets $status and $out
+	status=0
+	out=$("$CHECK_BRANCH" "$@" 2>&1) || status=$?
+}
+
+test_check_branch_develop_ok() {
+	_mk_repo
+	git tag v1.4.0-dev.1 develop
+	"$CHECK_BRANCH" v1.4.0-dev.1
+}
+
+test_check_branch_release_ok() {
+	_mk_repo
+	git tag v1.3.1 release/1.3.x
+	git tag v1.3.2-dev.1 release/1.3.x
+	"$CHECK_BRANCH" v1.3.1
+	"$CHECK_BRANCH" v1.3.2-dev.1
+}
+
+test_check_branch_wrong_release_fails() {
+	local status out
+	_mk_repo
+	git tag v1.4.1 release/1.3.x
+	_branch_status v1.4.1
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "develop" "message"
+	assert_contains "$out" "release/1.4.x" "message"
+}
+
+test_check_branch_other_branch_fails() {
+	local status out
+	_mk_repo
+	git tag v1.3.5 feature/x
+	_branch_status v1.3.5
+	assert_eq 1 "$status" "exit code"
+}
+
+test_check_branch_custom_remote() {
+	_mk_repo
+	git remote rename origin up
+	git tag v1.4.0 develop
+	"$CHECK_BRANCH" --remote up v1.4.0
+}
+
+test_check_branch_master_ancestor_ok() {
+	_mk_repo
+	git tag v1.4.0 develop
+	"$CHECK_BRANCH" --needs-master-ancestor v1.4.0
+}
+
+test_check_branch_master_not_ancestor_fails() {
+	local status out
+	_mk_repo
+	git tag v1.3.1 release/1.3.x
+	git tag v1.3.0 master
+	git checkout -q master
+	git commit -q --allow-empty -m m2
+	git push -q origin master
+	_branch_status --needs-master-ancestor v1.3.1
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "master is not an ancestor of v1.3.1: merge release/1.3.x into develop first" "message"
+}
+
+# The tag is on develop, master is at a stable tag of an older line: the
+# message names the branch of that line, not the one of the new tag.
+test_check_branch_master_not_ancestor_names_master_line() {
+	local status out
+	_mk_repo
+	git tag v1.2.9 master
+	git push -q origin v1.2.9
+	git checkout -q master
+	git commit -q --allow-empty -m m2
+	git tag v1.3.0
+	git push -q origin master
+	git tag v1.4.0 develop
+	_branch_status --needs-master-ancestor v1.4.0
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "master is not an ancestor of v1.4.0: merge release/1.3.x into develop first" "message"
+	assert_not_contains "$out" "release/1.4.x" "no branch of the tag"
+}
+
+test_check_branch_master_not_ancestor_without_stable_tag() {
+	local status out
+	_mk_repo
+	git tag v1.4.0 develop
+	git checkout -q master
+	git commit -q --allow-empty -m m2
+	git push -q origin master
+	_branch_status --needs-master-ancestor v1.4.0
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "master is not an ancestor of v1.4.0: merge the release branch that master points to into develop first" "message"
+}
+
+test_check_branch_annotated_tag_ok() {
+	_mk_repo
+	git tag -a v1.4.0-dev.1 -m "pre-release" develop
+	"$CHECK_BRANCH" v1.4.0-dev.1
+}
+
+test_tags_latest_yes_flag() {
+	local status=0
+	printf 'docker.io/dontfreakout/dev-proxy:1.3.1\ndocker.io/dontfreakout/dev-proxy:latest\nghcr.io/dontfreakout/dev-proxy:1.3.1\nghcr.io/dontfreakout/dev-proxy:latest\n' |
+		"$CHECK_TAGS" v1.3.1 --latest yes >/dev/null
+	printf 'ghcr.io/dontfreakout/dev-proxy:1.3.1\nghcr.io/dontfreakout/dev-proxy:latest\n' |
+		"$CHECK_TAGS" v1.3.1 --latest yes >/dev/null 2>&1 || status=$?
+	assert_eq 1 "$status" "exit code without docker.io latest"
+}
+
+test_tags_no_latest_flag_rejects_latest() {
+	local status=0
+	printf 'docker.io/dontfreakout/dev-proxy:1.3.1\ndocker.io/dontfreakout/dev-proxy:latest\n' |
+		"$CHECK_TAGS" v1.3.1 --latest no >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code"
+	status=0
+	printf 'docker.io/dontfreakout/dev-proxy:1.3.1\nghcr.io/dontfreakout/dev-proxy:latest\n' |
+		"$CHECK_TAGS" v1.3.1 --latest no >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code for ghcr latest"
+}
+
+test_tags_no_latest_flag_stable_ok() {
+	printf 'docker.io/dontfreakout/dev-proxy:1.3.1\nghcr.io/dontfreakout/dev-proxy:1.3.1\n' |
+		"$CHECK_TAGS" v1.3.1 --latest no >/dev/null
+}
+
+test_tags_dev_flag_requires_dev() {
+	local status=0
+	printf 'ghcr.io/dontfreakout/dev-proxy:1.4.0-dev.1\n' |
+		"$CHECK_TAGS" v1.4.0-dev.1 --dev yes >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code"
+	printf 'ghcr.io/dontfreakout/dev-proxy:1.4.0-dev.1\nghcr.io/dontfreakout/dev-proxy:dev\n' |
+		"$CHECK_TAGS" v1.4.0-dev.1 --dev yes >/dev/null
+}
+
+test_tags_no_dev_flag_rejects_dev() {
+	local status=0
+	printf 'ghcr.io/dontfreakout/dev-proxy:1.3.1-dev.1\nghcr.io/dontfreakout/dev-proxy:dev\n' |
+		"$CHECK_TAGS" v1.3.1-dev.1 --dev no >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code"
+}
+
+test_tags_flags_invalid_value_fails() {
+	local status=0
+	printf 'ghcr.io/dontfreakout/dev-proxy:1.4.0-dev.1\n' |
+		"$CHECK_TAGS" v1.4.0-dev.1 --dev maybe >/dev/null 2>&1 || status=$?
+	assert_ne 0 "$status" "exit code"
+}
