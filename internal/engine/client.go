@@ -78,21 +78,33 @@ type mobyClient struct {
 	kind Kind
 }
 
-// Connect connects to the engine at ep and checks its API version.
+// connectTimeout limits the first ping of Connect, so that a socket that
+// accepts connections but never answers cannot hang the launcher.
+var connectTimeout = 5 * time.Second
+
+// Connect connects to the engine at ep, negotiates the API version and
+// checks that it is at least MinAPIVersion.
 func Connect(ctx context.Context, ep Endpoint, sys System) (Client, error) {
-	cli, err := client.New(client.WithHost(ep.Host), client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.WithHost(ep.Host))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ep.Desc, err)
 	}
-	ping, err := cli.Ping(ctx, client.PingOptions{}) // no negotiation yet: it would fail on an old API first
-	if err != nil {
-		_ = cli.Close()
-		return nil, fmt.Errorf("%s: %w", ep.Desc, err)
-	}
+	pctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	ping, err := cli.Ping(pctx, client.PingOptions{NegotiateAPIVersion: true})
+	// The negotiation fails on an API below the minimum with the moby
+	// text; the version check comes first, so the message names ours.
 	if ping.APIVersion != "" && versions.Compare(ping.APIVersion, MinAPIVersion) < 0 {
 		_ = cli.Close()
 		return nil, fmt.Errorf("%s uses engine API %s; dev-proxy needs %s or later (Docker 19.03, Podman 3)",
 			ep.Desc, ping.APIVersion, MinAPIVersion)
+	}
+	if err != nil {
+		_ = cli.Close()
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, fmt.Errorf("%s at %s did not answer within %s", ep.Desc, ep.Host, connectTimeout)
+		}
+		return nil, fmt.Errorf("%s: %w", ep.Desc, err)
 	}
 	return &mobyClient{cli: cli, sys: sys, kind: ep.Kind}, nil
 }
