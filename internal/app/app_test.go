@@ -1012,7 +1012,11 @@ func TestUpdateWithoutScriptFile(t *testing.T) {
 		if code := h.run("update", "-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 0 {
 			t.Fatalf("%q: exit %d; stderr %q", script, code, h.err.String())
 		}
-		if want := "Could not update the script: " + script + " is not a file.\n"; !strings.HasPrefix(h.err.String(), want) {
+		want := "Could not update the script: " + script + " is not a file.\n"
+		if script == "" {
+			want = "Could not update the script: dev-proxy was not started from a script file.\n"
+		}
+		if !strings.HasPrefix(h.err.String(), want) {
 			t.Errorf("%q: stderr %q, want prefix %q", script, h.err.String(), want)
 		}
 		if len(h.handovers) != 0 {
@@ -1190,7 +1194,7 @@ func TestAppSelfUpdateCommand(t *testing.T) {
 		t.Errorf("offline: exit %d, stderr %q", code, h.err.String())
 	}
 	h.env["DEV_PROXY_SCRIPT"] = ""
-	if code := h.run("self-update"); code != 1 || h.err.String() != "Could not update the script:  is not a file.\n" {
+	if code := h.run("self-update"); code != 1 || h.err.String() != "Could not update the script: dev-proxy was not started from a script file.\n" {
 		t.Errorf("no script: exit %d, stderr %q", code, h.err.String())
 	}
 

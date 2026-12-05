@@ -23,31 +23,45 @@ const (
 
 const (
 	connectTimeout = 1 * time.Second
-	scriptTimeout  = 3 * time.Second
-	tagsTimeout    = 2 * time.Second
-	maxBody        = 4 << 20
+	// downloadDialTimeout is the connect time of the self-update downloads. DNS
+	// is included, and the binary download follows a redirect to another host.
+	downloadDialTimeout = 10 * time.Second
+	scriptTimeout       = 3 * time.Second
+	tagsTimeout         = 2 * time.Second
+	maxBody             = 4 << 20
 )
 
-// HTTPClient returns the client of the checks and of self-update: 1 s to
+// HTTPClient returns the client of the update checks: 1 s to
 // connect, and the proxy of HTTP_PROXY, HTTPS_PROXY and NO_PROXY, as curl
 // used it. The caller sets the total time of a request with a context.
 // Every request is logged with h.Log in the format of the curl shim of the
 // bash tests. With h.Offline every request fails at once. A file:// URL
 // works only when a test URL is set in h.
 func HTTPClient(h testhooks.Hooks) *http.Client {
+	return newClient(h, connectTimeout)
+}
+
+// DownloadClient returns the client of the self-update downloads. It is
+// HTTPClient with a 10 s connect time.
+func DownloadClient(h testhooks.Hooks) *http.Client {
+	return newClient(h, downloadDialTimeout)
+}
+
+func newClient(h testhooks.Hooks, dial time.Duration) *http.Client {
 	base := &http.Transport{
 		Proxy:       http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{Timeout: connectTimeout}).DialContext,
+		DialContext: (&net.Dialer{Timeout: dial}).DialContext,
 	}
 	if h.ScriptURL != "" || h.TagsURL != "" || h.ReleaseURL != "" {
 		base.RegisterProtocol("file", http.NewFileTransport(http.Dir("/")))
 	}
-	return &http.Client{Transport: &hookTransport{base: base, h: h}}
+	return &http.Client{Transport: &hookTransport{base: base, h: h, dial: dial}}
 }
 
 type hookTransport struct {
 	base http.RoundTripper
 	h    testhooks.Hooks
+	dial time.Duration // the dial timeout of base (for tests)
 }
 
 // match names the role of a URL, as the curl shim did.

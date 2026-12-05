@@ -35,7 +35,7 @@ const (
 
 // SelfUpdateOptions is the input of SelfUpdate.
 type SelfUpdateOptions struct {
-	HTTP  *http.Client // nil: HTTPClient(Hooks)
+	HTTP  *http.Client // nil: DownloadClient(Hooks)
 	Hooks testhooks.Hooks
 	// Own is the version of the running launcher.
 	Own string
@@ -59,6 +59,8 @@ type SelfUpdateResult struct {
 // ErrInterrupted is the error of a SelfUpdate stopped by SIGINT or
 // SIGTERM. Nothing was changed.
 var ErrInterrupted = errors.New("interrupted")
+
+var errSyntax = errors.New("the new script has a syntax error")
 
 var errNotAFile = errors.New("the script is not a file")
 
@@ -85,6 +87,10 @@ func SelfUpdate(ctx context.Context, o SelfUpdateOptions) (SelfUpdateResult, err
 	if o.Err == nil {
 		o.Err = io.Discard
 	}
+	if o.Script == "" {
+		fmt.Fprintln(o.Err, "Could not update the script: dev-proxy was not started from a script file.")
+		return SelfUpdateResult{}, errNotAFile
+	}
 	if !isFile(o.Script) {
 		fmt.Fprintf(o.Err, "Could not update the script: %s is not a file.\n", o.Script)
 		return SelfUpdateResult{}, errNotAFile
@@ -105,11 +111,16 @@ func SelfUpdate(ctx context.Context, o SelfUpdateOptions) (SelfUpdateResult, err
 	return res, nil
 }
 
-func selfUpdate(ctx context.Context, o SelfUpdateOptions) (SelfUpdateResult, error) {
-	c := o.HTTP
-	if c == nil {
-		c = HTTPClient(o.Hooks)
+// selfUpdateClient is o.HTTP, or the download client.
+func selfUpdateClient(o SelfUpdateOptions) *http.Client {
+	if o.HTTP != nil {
+		return o.HTTP
 	}
+	return DownloadClient(o.Hooks)
+}
+
+func selfUpdate(ctx context.Context, o SelfUpdateOptions) (SelfUpdateResult, error) {
+	c := selfUpdateClient(o)
 	masterURL := ScriptURL
 	if o.Hooks.ScriptURL != "" {
 		masterURL = o.Hooks.ScriptURL
@@ -194,7 +205,11 @@ func install(ctx context.Context, o SelfUpdateOptions, v, name string, bin, boot
 
 	script, err := writeTemp(filepath.Dir(o.Script), ".start-proxy.*", bootstrap)
 	if err == nil {
-		if err = os.Rename(script, o.Script); err != nil {
+		// Parse only: nothing of the new bootstrap runs.
+		if err = bashSyntaxCheck(ctx, script); err == nil {
+			err = os.Rename(script, o.Script)
+		}
+		if err != nil {
 			_ = os.Remove(script)
 		}
 	}
@@ -202,7 +217,31 @@ func install(ctx context.Context, o SelfUpdateOptions, v, name string, bin, boot
 		if !existed {
 			_ = os.Remove(final) // the old bootstrap does not use it
 		}
+		if errors.Is(err, errSyntax) {
+			return err
+		}
 		return fmt.Errorf("cannot replace %s: %w", o.Script, err)
+	}
+	return nil
+}
+
+// bashSyntaxCheck runs "bash -n <path>" (bash from PATH, else /bin/bash).
+// It parses the file and executes nothing.
+func bashSyntaxCheck(ctx context.Context, path string) error {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		bash = "/bin/bash"
+	}
+	ctx, cancel := context.WithTimeout(ctx, testRunTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bash, "-n", path)
+	cmd.WaitDelay = time.Second
+	if out, err := cmd.CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("%w (bash -n): %s", errSyntax, msg)
 	}
 	return nil
 }

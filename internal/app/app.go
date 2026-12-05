@@ -577,7 +577,7 @@ func selfUpdateOptions(env Env) update.SelfUpdateOptions {
 		data = filepath.Join(env.Home, ".local", "share")
 	}
 	return update.SelfUpdateOptions{
-		HTTP:     update.HTTPClient(hooks),
+		HTTP:     update.DownloadClient(hooks),
 		Hooks:    hooks,
 		Own:      buildinfo.Version,
 		Script:   env.Getenv("DEV_PROXY_SCRIPT"),

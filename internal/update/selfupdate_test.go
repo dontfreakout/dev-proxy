@@ -531,7 +531,7 @@ func TestSelfUpdateRemovesOtherVersions(t *testing.T) {
 func TestSelfUpdateScriptNotAFile(t *testing.T) {
 	f := newFixture(t, "1.5.0")
 	dir := t.TempDir()
-	for _, script := range []string{"", dir, filepath.Join(dir, "missing.sh")} {
+	for _, script := range []string{dir, filepath.Join(dir, "missing.sh")} {
 		o := f.opts("1.4.0")
 		o.Script = script
 		f.out.Reset()
@@ -632,4 +632,75 @@ func TestAssetURL(t *testing.T) {
 	if got := assetURL("file:///tmp/rel/", "1.5.0-dev.1", "dev-proxy-darwin-arm64.sig"); got != "file:///tmp/rel/v1.5.0-dev.1/dev-proxy-darwin-arm64.sig" {
 		t.Errorf("test URL: %q", got)
 	}
+}
+
+// An empty DEV_PROXY_SCRIPT (curl | bash, or the binary run directly) has
+// its own message: no empty path in the text.
+func TestSelfUpdateNoScriptMessage(t *testing.T) {
+	f := newFixture(t, "1.5.0")
+	o := f.opts("1.4.0")
+	o.Script = ""
+	res, err := SelfUpdate(context.Background(), o)
+	if err == nil || res.Installed {
+		t.Errorf("%+v %v", res, err)
+	}
+	want := "Could not update the script: dev-proxy was not started from a script file.\n"
+	if f.err.String() != want {
+		t.Errorf("stderr %q, want %q", f.err.String(), want)
+	}
+	if got := f.requests(); len(got) != 0 {
+		t.Errorf("requests %q", got)
+	}
+}
+
+// The downloads use a client with a 10 s dial timeout (a redirect goes to
+// another host, and DNS counts); the update checks keep 1 s.
+func TestDownloadClientHasLongerDialTimeout(t *testing.T) {
+	dial := func(c *http.Client) time.Duration { return c.Transport.(*hookTransport).dial }
+	if got := dial(HTTPClient(testhooks.Hooks{})); got != time.Second {
+		t.Errorf("check client dial timeout %v, want 1s", got)
+	}
+	if got := dial(DownloadClient(testhooks.Hooks{})); got != 10*time.Second {
+		t.Errorf("download client dial timeout %v, want 10s", got)
+	}
+	tr := DownloadClient(testhooks.Hooks{}).Transport.(*hookTransport).base.(*http.Transport)
+	if tr.Proxy == nil {
+		t.Error("the download client has no proxy function")
+	}
+	// SelfUpdate uses it when no client is given.
+	if selfUpdateClient(SelfUpdateOptions{}).Transport.(*hookTransport).dial != 10*time.Second {
+		t.Error("SelfUpdate default client is not the download client")
+	}
+}
+
+// The new bootstrap must parse in bash before it replaces the script. Its
+// head is valid (version, checksums of a signed binary); the rest has a
+// syntax error.
+func TestSelfUpdateBashSyntaxErrorKeepsFiles(t *testing.T) {
+	f := newFixture(t, "1.5.0")
+	f.setMaster(bootstrapFor("1.5.0", sha256Hex(fakeBinary("1.5.0"))) + "if then fi (\n")
+	res, err := f.run("1.4.0")
+	if err == nil || res.Installed {
+		t.Fatalf("%+v %v", res, err)
+	}
+	f.assertKept("1.4.0")
+	if !strings.Contains(f.err.String(), "syntax") {
+		t.Errorf("stderr %q has no reason line", f.err.String())
+	}
+}
+
+// A cached binary that was there before stays when the bash check fails.
+func TestSelfUpdateBashSyntaxErrorKeepsExistingBinary(t *testing.T) {
+	f := newFixture(t, "1.5.0")
+	if err := os.MkdirAll(f.cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.cached("1.5.0"), fakeBinary("1.5.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.setMaster(bootstrapFor("1.5.0", sha256Hex(fakeBinary("1.5.0"))) + "if then fi (\n")
+	if _, err := f.run("1.4.0"); err == nil {
+		t.Fatal("no error")
+	}
+	f.assertKept("1.4.0", filepath.Base(f.cached("1.5.0")))
 }
