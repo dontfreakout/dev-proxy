@@ -12,6 +12,11 @@ Pre-release. The image is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:1.4.0-de
 - New config file `${XDG_CONFIG_HOME:-~/.config}/dev-proxy/config.yaml` with the keys `engine`, `host`, `http_port` and `https_port`. Options win over the file. A container that exists keeps its ports, and the launcher prints a note when they differ. `update` applies the file. The launcher imports the ports of a container that an older script made.
 - First setup questions: on the first setup, in a terminal, when no port option or config file gives the ports, the launcher asks for the ports.
 - The proxy container has the restart policy `unless-stopped`. A proxy that you stopped stays stopped after a reboot.
+- Slow engines: a rootless Podman that starts on demand has 10 seconds to answer. An engine that accepts the connection but does not answer stops `start` and `update` when no engine has the proxy container, with a hint to use `--engine`. An engine that is absent does not stop them.
+- An engine that cannot be checked (also a slow one) stops the commands, as long as no other engine has the container and no engine is chosen. A pinned `host` in the config file is honored.
+- `cert-install` skips an NSS database only when it already holds the same root (it compares the fingerprint).
+- The bootstrap prints a manual-install line and clearer messages for an unsupported platform and for a failed test run. The `PATH` lookup of the bootstrap is fixed.
+- A launcher binary is accepted only when its signature verifies with the release keys built into the launcher. The release workflow checks this too, and `ci/check-release-assets.sh` checks the published binaries against the `SHA256_` lines.
 - Release assets on GitHub: four binaries (`dev-proxy-linux-amd64`, `dev-proxy-linux-arm64`, `dev-proxy-darwin-amd64`, `dev-proxy-darwin-arm64`) with `.sig` files, `SHA256SUMS` and `start-proxy.sh`.
 ### Accepted differences
 - A failed `stop` exits with code 1.
