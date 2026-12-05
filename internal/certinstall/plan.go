@@ -31,6 +31,8 @@ type Step struct {
 	// DB is the NSS database of the step. It is empty for the system trust
 	// store.
 	DB string
+	// Copy marks the step that copies the root CA to the anchor folder.
+	Copy bool
 }
 
 const keychain = "/Library/Keychains/System.keychain"
@@ -111,7 +113,7 @@ func Plan(o OSInfo, crt, name string, nssDBs []string, hasCertutil, hasTrust boo
 		}
 		dst := AnchorPath(o, name)
 		steps = append(steps,
-			Step{Cmd: []string{"install", "-m", "0644", crt, dst}, Root: true, Desc: "copy the root CA to " + dst},
+			Step{Cmd: []string{"install", "-m", "0644", crt, dst}, Root: true, Desc: "copy the root CA to " + dst, Copy: true},
 			Step{Cmd: []string{update}, Root: true, Desc: "update the system trust store"},
 		)
 	case fam == "arch" || (o.GOOS == "linux" && hasTrust):
@@ -136,6 +138,28 @@ func Plan(o OSInfo, crt, name string, nssDBs []string, hasCertutil, hasTrust boo
 		}
 	}
 	return steps, nil
+}
+
+// BundlePaths returns the files in which the system has the trusted
+// certificates after the refresh of the trust store, or nil when the plan
+// has no refresh step. The first file that exists counts.
+func BundlePaths(o OSInfo) []string {
+	switch family(o) {
+	case "debian", "suse":
+		return []string{"/etc/ssl/certs/ca-certificates.crt"}
+	case "fedora":
+		return []string{"/etc/pki/tls/certs/ca-bundle.crt", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"}
+	}
+	return nil
+}
+
+// nssModifyStep sets the SSL trust flag C on the certificate with the
+// nickname of name in the NSS database db.
+func nssModifyStep(db, name string) Step {
+	return Step{
+		Cmd:  []string{"certutil", "-M", "-d", "sql:" + db, "-n", nssNickname(name), "-t", "C,,"},
+		Desc: "trust the root CA in " + db, DB: db,
+	}
 }
 
 func nssNickname(name string) string { return "dev-proxy " + name }

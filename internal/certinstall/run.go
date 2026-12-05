@@ -118,17 +118,29 @@ func Install(sys System, crt, name string, nssDBs []string, dryRun bool, out io.
 	}
 
 	var todo []Step
-	systemDone := sys.systemInstalled(crt, name, data, fp)
+	anchorSame, systemDone := sys.systemState(crt, name, data, fp)
 	for _, s := range steps {
 		if s.DB == "" {
-			if !systemDone {
+			switch {
+			case systemDone:
+			case s.Copy && anchorSame:
+				// The file is in place, but the trust store has no
+				// certificate yet (an earlier refresh failed): refresh only.
+				fmt.Fprintln(out, "The root CA file is in place already, but the system trust store does not have it. Skipped the copy.")
+			default:
 				todo = append(todo, s)
 			}
 			continue
 		}
 		switch sys.nssState(s.DB, name, fp) {
 		case nssSame:
-			fmt.Fprintf(out, "The root CA is already in the NSS database %s. Skipped.\n", s.DB)
+			// The same certificate under the nickname is not enough:
+			// it must have the SSL trust flag C.
+			if sys.nssTrusted(s.DB, name) {
+				fmt.Fprintf(out, "The root CA is already trusted in the NSS database %s. Skipped.\n", s.DB)
+			} else {
+				todo = append(todo, nssModifyStep(s.DB, name))
+			}
 		case nssOther:
 			// An older root (for example before a renewal) has the
 			// nickname: remove it first, else the new root is not added.
@@ -158,19 +170,76 @@ func Install(sys System, crt, name string, nssDBs []string, dryRun bool, out io.
 	return nil
 }
 
-// systemInstalled tells whether the system trust store has the certificate
-// already. It knows only the anchor file (Linux) and the keychain (macOS).
-func (s System) systemInstalled(crt, name string, data []byte, fp string) bool {
+// systemState tells what the system trust store has. anchorSame: the anchor
+// file has the bytes of the certificate (Linux). installed: the certificate
+// is trusted, so no step is needed. On Linux that means the anchor is the
+// same and the system bundle has the certificate, because a failed refresh
+// leaves the anchor without the bundle. On macOS it means that the
+// read-only command "security verify-cert" accepts the certificate for SSL
+// (a certificate that is only present in the keychain is not trusted).
+func (s System) systemState(crt, name string, data []byte, fp string) (anchorSame, installed bool) {
 	if s.OS.GOOS == "darwin" {
-		o, err := s.Output([]string{"security", "find-certificate", "-a", "-Z", keychain})
-		return err == nil && bytes.Contains(bytes.ToUpper(o), []byte(fp))
+		_, err := s.Output([]string{"security", "verify-cert", "-c", crt, "-p", "ssl"})
+		return false, err == nil
 	}
 	anchor := AnchorPath(s.OS, name)
 	if anchor == "" {
-		return false
+		return false, false
 	}
 	have, err := s.ReadFile(anchor)
-	return err == nil && bytes.Equal(have, data)
+	if err != nil || !bytes.Equal(have, data) {
+		return false, false
+	}
+	return true, s.bundleHas(fp)
+}
+
+// bundleHas tells whether the system bundle has the certificate with the
+// SHA-256 fingerprint fp (uppercase hex).
+func (s System) bundleHas(fp string) bool {
+	for _, path := range BundlePaths(s.OS) {
+		b, err := s.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		return pemHas(b, fp)
+	}
+	return false
+}
+
+func pemHas(b []byte, fp string) bool {
+	for {
+		var block *pem.Block
+		block, b = pem.Decode(b)
+		if block == nil {
+			return false
+		}
+		sum := sha256.Sum256(block.Bytes)
+		if block.Type == "CERTIFICATE" && strings.ToUpper(hex.EncodeToString(sum[:])) == fp {
+			return true
+		}
+	}
+}
+
+// nssTrusted tells whether the listing of db ("certutil -L") shows the
+// nickname of name with the SSL trust flag C. A listing line is the
+// nickname, then the flags (for example "C,,"). A failed listing or a
+// missing line means not trusted.
+func (s System) nssTrusted(db, name string) bool {
+	o, err := s.Output([]string{"certutil", "-L", "-d", "sql:" + db})
+	if err != nil {
+		return false
+	}
+	nick := nssNickname(name)
+	for _, line := range strings.Split(string(o), "\n") {
+		line = strings.TrimRight(line, " \t\r")
+		i := strings.LastIndexAny(line, " \t")
+		if i < 0 || strings.TrimSpace(line[:i]) != nick {
+			continue
+		}
+		ssl, _, _ := strings.Cut(strings.TrimSpace(line[i:]), ",")
+		return strings.Contains(ssl, "C")
+	}
+	return false
 }
 
 // What an NSS database holds under the nickname of the root CA.

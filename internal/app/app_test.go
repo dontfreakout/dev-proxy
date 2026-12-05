@@ -1519,6 +1519,12 @@ func TestCertInstallAlreadyInstalledSkips(t *testing.T) {
 	data := h.writeRootCA("RootCa")
 	h.cert = newFakeCert(certinstall.OSInfo{GOOS: "linux", ID: "fedora"})
 	h.cert.files["/etc/pki/ca-trust/source/anchors/dev-proxy-RootCa.crt"] = data
+	// The anchor alone is not enough: the system bundle must have it.
+	if code := h.run("cert-install"); code != 0 || len(h.cert.ran) != 1 || h.cert.ran[0] != "sudo update-ca-trust" {
+		t.Fatalf("exit %d, ran %v", code, h.cert.ran)
+	}
+	h.cert.ran = nil
+	h.cert.files["/etc/pki/tls/certs/ca-bundle.crt"] = data
 	if code := h.run("cert-install"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.err.String())
 	}
@@ -1532,22 +1538,18 @@ func TestCertInstallAlreadyInstalledSkips(t *testing.T) {
 	}
 }
 
-func TestCertInstallMacOSSkipsByFingerprint(t *testing.T) {
+func TestCertInstallMacOSSkipsWhenTrusted(t *testing.T) {
 	h := newHarness(t)
-	data := h.writeRootCA("RootCa")
-	fp, err := certinstall.Fingerprint(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	h.writeRootCA("RootCa")
 	h.cert = newFakeCert(certinstall.OSInfo{GOOS: "darwin"})
-	h.cert.output["security find-certificate -a -Z /Library/Keychains/System.keychain"] = "SHA-256 hash: " + fp + "\n"
+	h.cert.output["security verify-cert -c "+filepath.Join(h.certsDir(), "RootCa.crt")+" -p ssl"] = "certificate verification successful\n"
 	if code := h.run("cert-install"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.err.String())
 	}
 	if len(h.cert.ran) != 0 || !strings.Contains(h.out.String(), "already") {
 		t.Errorf("ran %v, out %q", h.cert.ran, h.out.String())
 	}
-	delete(h.cert.output, "security find-certificate -a -Z /Library/Keychains/System.keychain")
+	h.cert.output = map[string]string{}
 	if code := h.run("cert-install", "--dry-run"); code != 0 || !strings.Contains(h.out.String(), "$ sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain") {
 		t.Errorf("exit %d, out %q", code, h.out.String())
 	}
@@ -1576,6 +1578,7 @@ func TestCertInstallNSS(t *testing.T) {
 	h.cert.tools["certutil"] = true
 	done := filepath.Join(h.home, ".pki/nssdb")
 	h.cert.output["certutil -L -d sql:"+done+" -n dev-proxy RootCa -a"] = string(rootPEM)
+	h.cert.output["certutil -L -d sql:"+done] = "dev-proxy RootCa    C,,\n"
 	if code := h.run("cert-install"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.err.String())
 	}
@@ -1900,6 +1903,10 @@ func TestCertInstallNSSComparesFingerprints(t *testing.T) {
 	h.cert.tools["certutil"] = true
 	// The system store has the root: only the NSS steps are left.
 	h.cert.files["/usr/local/share/ca-certificates/dev-proxy-RootCa.crt"] = newPEM
+	h.cert.files["/etc/ssl/certs/ca-certificates.crt"] = newPEM
+	// The same root with the SSL trust flag C is skipped.
+	h.cert.output["certutil -L -d sql:"+dbs["nssdb"]] = "dev-proxy RootCa    C,,\n"
+	h.cert.output["certutil -L -d sql:"+dbs["a.same"]] = "dev-proxy RootCa    CT,C,C\n"
 	h.cert.output[list(dbs["nssdb"])] = string(newPEM)     // the same root: skipped
 	h.cert.output[list(dbs["a.same"])] = string(newPEM)    // the same root: skipped
 	h.cert.output[list(dbs["b.renewed"])] = string(oldPEM) // an old root under the nickname
@@ -1912,8 +1919,8 @@ func TestCertInstallNSSComparesFingerprints(t *testing.T) {
 	for _, want := range []string{
 		"$ certutil -D -d sql:" + dbs["b.renewed"] + " -n 'dev-proxy RootCa'\n$ certutil -A -n 'dev-proxy RootCa' -t C,, -i " + crt + " -d sql:" + dbs["b.renewed"],
 		"$ certutil -A -n 'dev-proxy RootCa' -t C,, -i " + crt + " -d sql:" + dbs["c.empty"],
-		"The root CA is already in the NSS database " + dbs["nssdb"],
-		"The root CA is already in the NSS database " + dbs["a.same"],
+		"The root CA is already trusted in the NSS database " + dbs["nssdb"],
+		"The root CA is already trusted in the NSS database " + dbs["a.same"],
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dry run: out %q does not contain %q", out, want)
