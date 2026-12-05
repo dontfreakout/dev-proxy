@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -267,5 +268,72 @@ func TestScriptVersionParse(t *testing.T) {
 		if got := ScriptVersion(in); got != want {
 			t.Errorf("%q: got %q want %q", in, got, want)
 		}
+	}
+}
+
+// The update requests go through the proxy of HTTP_PROXY/HTTPS_PROXY, as
+// curl did. net/http reads these variables once per process, so the
+// requests run in a child process of this test binary with its own
+// environment. The child asks for hosts under .invalid: only the proxy
+// (a local test server) sees them; nothing reaches the network.
+func TestHTTPClientUsesProxyFromEnvironment(t *testing.T) {
+	if os.Getenv("DP_TEST_PROXY_CHILD") != "" {
+		proxyChild(t)
+		return
+	}
+	var mu sync.Mutex
+	var seen []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		if r.Method == http.MethodConnect {
+			seen = append(seen, "CONNECT "+r.Host)
+		} else {
+			seen = append(seen, r.Method+" "+r.URL.String())
+		}
+		mu.Unlock()
+		if r.Method == http.MethodConnect {
+			http.Error(w, "no tunnel in the test", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte("via proxy"))
+	}))
+	defer proxy.Close()
+
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(k) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "REQUEST_METHOD":
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "DP_TEST_PROXY_CHILD=1", "HTTP_PROXY="+proxy.URL, "HTTPS_PROXY="+proxy.URL)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHTTPClientUsesProxyFromEnvironment$", "-test.count=1")
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"GET http://dev-proxy.invalid/start-proxy.sh", "CONNECT dev-proxy.invalid:443"}
+	if strings.Join(seen, "|") != strings.Join(want, "|") {
+		t.Errorf("the proxy saw %q, want %q", seen, want)
+	}
+}
+
+func proxyChild(t *testing.T) {
+	c := HTTPClient(testhooks.Hooks{})
+	// Without a proxy function the requests below would leave the machine:
+	// stop first.
+	if tr, ok := c.Transport.(*hookTransport).base.(*http.Transport); !ok || tr.Proxy == nil {
+		t.Fatal("the transport has no proxy function")
+	}
+	body, err := get(context.Background(), c, "http://dev-proxy.invalid/start-proxy.sh", 3*time.Second)
+	if err != nil || string(body) != "via proxy" {
+		t.Fatalf("http through the proxy: %q %v", body, err)
+	}
+	if _, err := get(context.Background(), c, "https://dev-proxy.invalid/start-proxy.sh", 3*time.Second); err == nil {
+		t.Fatal("https: the test proxy refuses tunnels, but the request worked")
 	}
 }

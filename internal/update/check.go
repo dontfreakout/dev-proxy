@@ -28,13 +28,15 @@ const (
 	maxBody        = 4 << 20
 )
 
-// HTTPClient returns the client of the checks: 1 s to connect. The caller
-// sets the total time of a request with a context. Every request is logged
-// with h.Log in the format of the curl shim of the bash tests. With
-// h.Offline every request fails at once. A file:// URL works only when a
-// test URL is set in h.
+// HTTPClient returns the client of the checks and of self-update: 1 s to
+// connect, and the proxy of HTTP_PROXY, HTTPS_PROXY and NO_PROXY, as curl
+// used it. The caller sets the total time of a request with a context.
+// Every request is logged with h.Log in the format of the curl shim of the
+// bash tests. With h.Offline every request fails at once. A file:// URL
+// works only when a test URL is set in h.
 func HTTPClient(h testhooks.Hooks) *http.Client {
 	base := &http.Transport{
+		Proxy:       http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{Timeout: connectTimeout}).DialContext,
 	}
 	if h.ScriptURL != "" || h.TagsURL != "" || h.ReleaseURL != "" {
