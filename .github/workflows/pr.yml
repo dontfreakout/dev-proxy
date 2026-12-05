@@ -31,10 +31,10 @@ jobs:
       - run: ci/check-version.sh --stable
 
   # The release binaries must build on every pull request. A pull request that
-  # changes the first VERSION= line of start-proxy.sh is a release pull request:
-  # its checksum lines must match the built binaries. Other pull requests keep
-  # stale checksums between releases, by design. A tag push is covered by the
-  # "binaries" job of release.yml.
+  # changes the first VERSION= line or a SHA256_ line of start-proxy.sh (a release
+  # pull request, or a repair of the sums) must have checksum lines that match the
+  # built binaries. Other pull requests keep stale checksums between releases, by
+  # design. A tag push is covered by the "binaries" job of release.yml.
   release-binaries:
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
@@ -45,19 +45,13 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: make release-binaries
-      - name: Check the checksums of a release pull request
+      - name: Check the checksums when the version line or a checksum line changes
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          old=$(git show "$BASE_SHA:start-proxy.sh" | grep -m 1 "VERSION=" || true)
-          new=$(grep -m 1 "VERSION=" start-proxy.sh || true)
-          if [ "$old" = "$new" ]; then
-            echo "The version line is unchanged ($new): the checksums are not checked."
-            exit 0
-          fi
-          echo "The version line changed: $old -> $new"
-          ci/check-checksums.sh start-proxy.sh build/release
+          git show "$BASE_SHA:start-proxy.sh" > "$RUNNER_TEMP/base-start-proxy.sh"
+          ci/check-checksums.sh --if-changed "$RUNNER_TEMP/base-start-proxy.sh" start-proxy.sh build/release
 
   unit:
     strategy:

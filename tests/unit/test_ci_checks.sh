@@ -633,6 +633,52 @@ test_check_checksums_fails_for_a_bad_bootstrap() {
 	assert_eq 1 "$status" "exit code without a folder"
 }
 
+# --if-changed <base>: a pull request checks the sums only when it changes the
+# version line or a checksum line of start-proxy.sh (between releases the sums
+# are stale by design).
+test_check_checksums_if_changed_skips_unchanged_lines() {
+	local T status=0 out
+	_mk_bins darwin-arm64
+	cp "$T/start-proxy.sh" "$UNIT_TMP/base.sh"
+	echo "# another change" >>"$T/start-proxy.sh"
+	out=$("$CHECK_SUMS" --if-changed "$UNIT_TMP/base.sh" "$T/start-proxy.sh" "$UNIT_TMP/bins" 2>&1) || status=$?
+	assert_eq 0 "$status" "exit code: $out"
+	assert_contains "$out" "not checked" "message"
+}
+
+test_check_checksums_if_changed_checks_a_changed_sum_line() {
+	local T status=0 out
+	_mk_bins
+	sed 's/^SHA256_linux_arm64=.*/SHA256_linux_arm64='"$_ZERO"'/' "$T/start-proxy.sh" >"$UNIT_TMP/base.sh"
+	out=$("$CHECK_SUMS" --if-changed "$UNIT_TMP/base.sh" "$T/start-proxy.sh" "$UNIT_TMP/bins" 2>&1) || status=$?
+	assert_eq 0 "$status" "exit code: $out"
+	assert_contains "$out" "check-checksums: ok" "the sums were checked"
+	# The changed lines are wrong: the check fails.
+	_mk_bins darwin-arm64
+	sed 's/^SHA256_linux_arm64=.*/SHA256_linux_arm64='"$_ZERO"'/' "$T/start-proxy.sh" >"$UNIT_TMP/base.sh"
+	status=0
+	out=$("$CHECK_SUMS" --if-changed "$UNIT_TMP/base.sh" "$T/start-proxy.sh" "$UNIT_TMP/bins" 2>&1) || status=$?
+	assert_eq 1 "$status" "exit code with a wrong sum"
+	assert_contains "$out" "MISMATCH darwin_arm64" "names the platform"
+}
+
+test_check_checksums_if_changed_checks_a_changed_version() {
+	local T status=0 out
+	_mk_bins darwin-arm64
+	sed 's/^VERSION=.*/VERSION=1.3.9/' "$T/start-proxy.sh" >"$UNIT_TMP/base.sh"
+	out=$("$CHECK_SUMS" --if-changed "$UNIT_TMP/base.sh" "$T/start-proxy.sh" "$UNIT_TMP/bins" 2>&1) || status=$?
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "MISMATCH darwin_arm64" "the sums were checked"
+	# A base without checksum lines (the bash script): checked.
+	printf '#!/usr/bin/env bash\nVERSION=1.4.0-dev.1\necho old\n' >"$UNIT_TMP/base.sh"
+	status=0
+	out=$("$CHECK_SUMS" --if-changed "$UNIT_TMP/base.sh" "$T/start-proxy.sh" "$UNIT_TMP/bins" 2>&1) || status=$?
+	assert_eq 1 "$status" "exit code for a base without checksum lines"
+	status=0
+	"$CHECK_SUMS" --if-changed "$UNIT_TMP/missing.sh" "$T/start-proxy.sh" "$UNIT_TMP/bins" >/dev/null 2>&1 || status=$?
+	assert_eq 1 "$status" "exit code for a missing base"
+}
+
 _mk_changelog() {
 	printf '# Changelog\n\n## 1.4.0\nStable.\n\n### Fixes\n- a\n\n\n## 1.4.0-dev.2\nSecond.\n## 1.4.0-dev.1\nFirst.\n\n- one\n' >"$UNIT_TMP/CHANGELOG.md"
 }
@@ -664,4 +710,91 @@ test_changelog_notes_fails_without_a_section() {
 test_changelog_notes_of_the_real_changelog() {
 	"$CHANGELOG_NOTES" 1.3.0-dev.2 >/dev/null
 	assert_eq 0 $? "exit code"
+}
+
+CHECK_ASSETS=$DP_REPO/ci/check-release-assets.sh
+
+# Makes a git repo $W with start-proxy.sh of version 1.4.0 and the sums of four
+# fake binaries, tagged v1.4.0, and the release folder $UNIT_TMP/rel/v1.4.0 with
+# these binaries (the base URL file://$UNIT_TMP/rel). Sets $W and $REL.
+_mk_release() {
+	local T
+	export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
+	export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+	export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+	_mk_bins
+	W=$UNIT_TMP/work
+	REL=$UNIT_TMP/rel
+	mkdir -p "$REL/v1.4.0"
+	cp "$UNIT_TMP"/bins/dev-proxy-* "$REL/v1.4.0/"
+	git init -q "$W"
+	sed 's/^VERSION=.*/VERSION=1.4.0/' "$T/start-proxy.sh" >"$W/start-proxy.sh"
+	cd "$W" || return 1
+	git add start-proxy.sh
+	git commit -q -m release
+	git tag v1.4.0
+}
+
+_assets_status() { # <args...>: runs check-release-assets in $W, sets $status and $out
+	status=0
+	out=$("$CHECK_ASSETS" "$@" 2>&1) || status=$?
+}
+
+test_check_release_assets_accepts_matching_assets() {
+	local W REL status out
+	_mk_release
+	_assets_status v1.4.0 "file://$REL"
+	assert_eq 0 "$status" "exit code: $out"
+	assert_eq 4 "$(printf '%s\n' "$out" | grep -c '^ok ')" "one ok line per asset"
+	assert_contains "$out" "ok       dev-proxy-darwin-arm64 " "names the asset"
+	assert_contains "$out" "check-release-assets: ok" "result"
+}
+
+test_check_release_assets_names_a_changed_asset() {
+	local W REL status out
+	_mk_release
+	echo changed >>"$REL/v1.4.0/dev-proxy-linux-arm64"
+	_assets_status v1.4.0 "file://$REL"
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "MISMATCH dev-proxy-linux-arm64" "names the asset"
+	assert_eq 3 "$(printf '%s\n' "$out" | grep -c '^ok ')" "the other assets are checked"
+	assert_contains "$out" "do not move master" "hint"
+}
+
+test_check_release_assets_names_a_missing_asset() {
+	local W REL status out
+	_mk_release
+	rm "$REL/v1.4.0/dev-proxy-darwin-amd64"
+	_assets_status v1.4.0 "file://$REL"
+	assert_eq 1 "$status" "exit code"
+	assert_contains "$out" "FAIL     dev-proxy-darwin-amd64: the download of file://$REL/v1.4.0/dev-proxy-darwin-amd64 failed" "names the download"
+	assert_eq 3 "$(printf '%s\n' "$out" | grep -c '^ok ')" "the other assets are checked"
+}
+
+test_check_release_assets_needs_the_tag_and_its_bootstrap() {
+	local W REL status out
+	_mk_release
+	_assets_status v1.4.1 "file://$REL"
+	assert_eq 1 "$status" "exit code for a missing tag"
+	assert_contains "$out" "no tag v1.4.1" "message"
+	# The tag must match the version of its start-proxy.sh.
+	sed -i.bak 's/^VERSION=.*/VERSION=1.4.2/' start-proxy.sh
+	git commit -q -am other
+	git tag v1.4.3
+	_assets_status v1.4.3 "file://$REL"
+	assert_eq 1 "$status" "exit code for a version mismatch"
+	assert_contains "$out" "1.4.2" "names the version"
+	# A tag without the checksum lines (a bash script).
+	printf '#!/usr/bin/env bash\nVERSION=1.4.4\necho old\n' >start-proxy.sh
+	git commit -q -am bash
+	git tag v1.4.4
+	mkdir -p "$REL/v1.4.4"
+	cp "$REL"/v1.4.0/dev-proxy-* "$REL/v1.4.4/"
+	_assets_status v1.4.4 "file://$REL"
+	assert_eq 1 "$status" "exit code without checksum lines"
+	assert_contains "$out" "no SHA256_linux_amd64= line" "message"
+	_assets_status
+	assert_eq 1 "$status" "exit code without arguments"
+	_assets_status 1.4.0
+	assert_eq 1 "$status" "exit code for a tag without v"
 }

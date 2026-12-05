@@ -71,6 +71,17 @@ jobs:
             dist/dev-proxy-darwin-amd64 dist/dev-proxy-darwin-arm64
           (cd dist && sha256sum dev-proxy-linux-amd64 dev-proxy-linux-arm64 dev-proxy-darwin-amd64 dev-proxy-darwin-arm64 > SHA256SUMS)
           ls -l dist
+      # The launchers of this version accept only signatures by the public keys of
+      # internal/update/keys.go of this commit (update.PublicKeys, never the test-only
+      # key). A wrong secret, placeholder keys or a key rotation mistake fails here,
+      # before anything is published.
+      - name: Check the signatures with the release keys of keys.go
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          go run ./tools/sign -verify \
+            dist/dev-proxy-linux-amd64 dist/dev-proxy-linux-arm64 \
+            dist/dev-proxy-darwin-amd64 dist/dev-proxy-darwin-arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets

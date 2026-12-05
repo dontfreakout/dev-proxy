@@ -102,3 +102,119 @@ func TestSignFailsClearly(t *testing.T) {
 		}
 	}
 }
+
+// useKeys makes keys the release keys of -verify for one test.
+func useKeys(t *testing.T, keys ...ed25519.PublicKey) {
+	t.Helper()
+	old := releaseKeys
+	releaseKeys = func() []ed25519.PublicKey { return keys }
+	t.Cleanup(func() { releaseKeys = old })
+}
+
+// signWith signs the files with seed through the tool itself.
+func signWith(t *testing.T, seed string, files ...string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	env := map[string]string{"K": seed}
+	if code := run(append([]string{"-key-env", "K"}, files...), func(k string) string { return env[k] }, &out, &errOut); code != 0 {
+		t.Fatalf("sign: exit %d; stderr %q", code, errOut.String())
+	}
+}
+
+func runVerify(files ...string) (int, string) {
+	var out bytes.Buffer
+	code := run(append([]string{"-verify"}, files...), func(string) string { return "" }, &out, &out)
+	return code, out.String()
+}
+
+// -verify checks the .sig files with the release keys: a signature by the
+// primary or by the backup key is valid.
+func TestVerifyAcceptsPrimaryAndBackup(t *testing.T) {
+	primary, primarySeed := newSeed(t)
+	backup, backupSeed := newSeed(t)
+	useKeys(t, primary, backup)
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "dev-proxy-linux-amd64"), filepath.Join(dir, "dev-proxy-darwin-arm64")
+	writeFile(t, a, "binary a")
+	writeFile(t, b, "binary b")
+	signWith(t, primarySeed, a)
+	signWith(t, backupSeed, b)
+	code, out := runVerify(a, b)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if !strings.Contains(out, "ok   "+a+" (primary key)") || !strings.Contains(out, "ok   "+b+" (backup key)") {
+		t.Errorf("out %q", out)
+	}
+}
+
+func TestVerifyRejectsBadSignatures(t *testing.T) {
+	primary, primarySeed := newSeed(t)
+	backup, _ := newSeed(t)
+	_, otherSeed := newSeed(t)
+	useKeys(t, primary, backup)
+	dir := t.TempDir()
+	good := filepath.Join(dir, "dev-proxy-linux-amd64")
+	other := filepath.Join(dir, "dev-proxy-linux-arm64")
+	changed := filepath.Join(dir, "dev-proxy-darwin-amd64")
+	unsigned := filepath.Join(dir, "dev-proxy-darwin-arm64")
+	for _, f := range []string{good, other, changed, unsigned} {
+		writeFile(t, f, "binary "+f)
+	}
+	signWith(t, primarySeed, good, changed)
+	signWith(t, otherSeed, other)
+	writeFile(t, changed, "changed after the signature")
+	code, out := runVerify(good, other, changed, unsigned)
+	if code != 1 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	for _, want := range []string{"ok   " + good, "FAIL " + other, "FAIL " + changed, "FAIL " + unsigned, "keys.go"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("out %q does not contain %q", out, want)
+		}
+	}
+}
+
+// Placeholder keys (keys.go before the maintainer puts the real keys in)
+// verify nothing: the release must fail.
+func TestVerifyFailsWithPlaceholderKeys(t *testing.T) {
+	placeholder := ed25519.PublicKey(bytes.Repeat([]byte{0xde}, ed25519.PublicKeySize))
+	useKeys(t, placeholder, placeholder)
+	_, seed := newSeed(t)
+	f := filepath.Join(t.TempDir(), "dev-proxy-linux-amd64")
+	writeFile(t, f, "binary")
+	signWith(t, seed, f)
+	if code, out := runVerify(f); code != 1 || !strings.Contains(out, "FAIL "+f) {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+// Without a test override, -verify uses update.PublicKeys of this commit:
+// the built-in release keys only, never the test-only extra key. Today
+// these are placeholders, so a fresh signature fails.
+func TestVerifyUsesTheBuiltInKeys(t *testing.T) {
+	if got := releaseKeys(); len(got) != len(update.PublicKeys) || !got[0].Equal(update.PublicKeys[0]) || !got[1].Equal(update.PublicKeys[1]) {
+		t.Fatalf("release keys %x, want update.PublicKeys", got)
+	}
+	_, seed := newSeed(t)
+	f := filepath.Join(t.TempDir(), "dev-proxy-linux-amd64")
+	writeFile(t, f, "binary")
+	signWith(t, seed, f)
+	if code, out := runVerify(f); code != 1 {
+		t.Fatalf("a signature by a random key passed: exit %d: %s", code, out)
+	}
+}
+
+func TestVerifyUsage(t *testing.T) {
+	_, seed := newSeed(t)
+	env := map[string]string{"K": seed}
+	for name, args := range map[string][]string{
+		"no files":          {"-verify"},
+		"with -key-env too": {"-verify", "-key-env", "K", "f"},
+	} {
+		var out bytes.Buffer
+		if code := run(args, func(k string) string { return env[k] }, &out, &out); code == 0 {
+			t.Errorf("%s: exit 0: %s", name, out.String())
+		}
+	}
+}

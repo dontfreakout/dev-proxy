@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Compares the SHA-256 of the release binaries with the checksum lines of a bootstrap.
 #
-#   ci/check-checksums.sh <bootstrap> <dir>
+#   ci/check-checksums.sh [--if-changed <base bootstrap>] <bootstrap> <dir>
 #
 # <dir> holds dev-proxy-linux-amd64, dev-proxy-linux-arm64, dev-proxy-darwin-amd64
 # and dev-proxy-darwin-arm64. The script reads the four SHA256_<os>_<arch>= lines
 # that follow the first VERSION= line of <bootstrap> (as ci/check-version.sh
 # --bootstrap does), checks all four binaries and exits 1 when one binary is
 # missing, one line is wrong or one sum differs. It names every mismatch.
+#
+# With --if-changed (a pull request, <base bootstrap> is the file of the base
+# branch) it checks only when the first VERSION= line or a SHA256_ line differs
+# from the base. Between releases the sums are stale by design.
 
 set -eu
 
@@ -16,11 +20,32 @@ die() {
 	exit 1
 }
 
-[ $# -eq 2 ] || die "usage: check-checksums.sh <bootstrap> <dir>"
+base=
+if [ "${1-}" = "--if-changed" ]; then
+	[ $# -ge 2 ] || die "--if-changed needs a file"
+	base=$2
+	shift 2
+	[ -f "$base" ] || die "no file $base"
+fi
+[ $# -eq 2 ] || die "usage: check-checksums.sh [--if-changed <base bootstrap>] <bootstrap> <dir>"
 bootstrap=$1
 dir=$2
 [ -f "$bootstrap" ] || die "no file $bootstrap"
 [ -d "$dir" ] || die "no folder $dir"
+
+# The release lines of a bootstrap: the first VERSION= line and every SHA256_ line.
+release_lines() { # <file>
+	grep -m 1 "VERSION=" "$1" || true
+	grep '^SHA256_' "$1" || true
+}
+
+if [ -n "$base" ]; then
+	if [ "$(release_lines "$base")" = "$(release_lines "$bootstrap")" ]; then
+		echo "check-checksums: the version line and the checksum lines are unchanged: not checked"
+		exit 0
+	fi
+	echo "check-checksums: the version line or a checksum line changed: checking the sums"
+fi
 
 sum() {
 	if command -v sha256sum >/dev/null 2>&1; then
