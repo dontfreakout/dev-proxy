@@ -1,0 +1,313 @@
+package setup
+
+import (
+	"bytes"
+	"errors"
+	"net"
+	"strings"
+	"testing"
+
+	"github.com/dontfreakout/dev-proxy/internal/engine"
+)
+
+var (
+	rootless = engine.Endpoint{Kind: engine.Podman, Rootless: true, Host: "unix:///run/user/1000/podman/podman.sock", Desc: "Podman (rootless)"}
+	rootful  = engine.Endpoint{Kind: engine.Podman, Host: "unix:///run/podman/podman.sock", Desc: "Podman (rootful)"}
+	docker   = engine.Endpoint{Kind: engine.Docker, Host: "unix:///var/run/docker.sock", Desc: "Docker"}
+)
+
+// fakePrompt answers questions from a script and records them.
+type fakePrompt struct {
+	choice    int
+	ports     Ports
+	asked     []string
+	askedOpts []string
+}
+
+func (f *fakePrompt) Choose(q string, opts []string, def int) (int, error) {
+	f.asked = append(f.asked, q)
+	f.askedOpts = opts
+	if f.choice >= 0 {
+		return f.choice, nil
+	}
+	return def, nil
+}
+
+func (f *fakePrompt) Ports(q string, def Ports) (Ports, error) {
+	f.asked = append(f.asked, q)
+	if f.ports != (Ports{}) {
+		return f.ports, nil
+	}
+	return def, nil
+}
+
+func newPrompt() *fakePrompt { return &fakePrompt{choice: -1} }
+
+func unpriv(v int) func() (int, error) { return func() (int, error) { return v, nil } }
+func nobusy(int) bool                  { return false }
+
+func TestSuggestPortsRootlessLowUnpriv(t *testing.T) {
+	got := SuggestPorts(rootless, "linux", unpriv(80), nobusy)
+	if got != (Ports{80, 443}) {
+		t.Errorf("%+v", got)
+	}
+	got = SuggestPorts(rootless, "linux", unpriv(0), nobusy)
+	if got != (Ports{80, 443}) {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestSuggestPortsRootlessDefault(t *testing.T) {
+	if got := SuggestPorts(rootless, "linux", unpriv(1024), nobusy); got != (Ports{8080, 8443}) {
+		t.Errorf("%+v", got)
+	}
+	failing := func() (int, error) { return 0, errors.New("no proc") }
+	if got := SuggestPorts(rootless, "linux", failing, nobusy); got != (Ports{8080, 8443}) {
+		t.Errorf("read error: %+v", got)
+	}
+	if got := SuggestPorts(docker, "linux", unpriv(1024), nobusy); got != (Ports{80, 443}) {
+		t.Errorf("docker: %+v", got)
+	}
+	if got := SuggestPorts(rootful, "linux", unpriv(1024), nobusy); got != (Ports{80, 443}) {
+		t.Errorf("rootful: %+v", got)
+	}
+	// A rootless engine on macOS is not a Linux case.
+	if got := SuggestPorts(rootless, "darwin", unpriv(1024), nobusy); got != (Ports{80, 443}) {
+		t.Errorf("darwin: %+v", got)
+	}
+}
+
+func TestSuggestPortsSkipsBusy(t *testing.T) {
+	busy := map[int]bool{80: true, 443: true, 8081: true, 8444: true, 8445: true}
+	got := SuggestPorts(docker, "linux", unpriv(0), func(p int) bool { return busy[p] })
+	if got != (Ports{8082, 8446}) {
+		t.Errorf("%+v", got)
+	}
+	got = SuggestPorts(docker, "linux", unpriv(0), func(p int) bool { return p == 80 })
+	if got != (Ports{8081, 443}) {
+		t.Errorf("%+v", got)
+	}
+	// 8080 busy: moves to 8081, and 443 is moved off any equal value.
+	got = SuggestPorts(rootless, "linux", unpriv(1024), func(p int) bool { return p == 8080 })
+	if got != (Ports{8081, 8443}) {
+		t.Errorf("%+v", got)
+	}
+	if got.HTTP == got.HTTPS {
+		t.Error("equal")
+	}
+}
+
+func TestChooseEngineOptionWins(t *testing.T) {
+	ep, err := ChooseEngine(EngineInputs{Option: "docker", FileEngine: "podman", Found: []engine.Endpoint{rootless, docker}})
+	if err != nil || ep.Kind != engine.Docker {
+		t.Fatalf("%+v %v", ep, err)
+	}
+}
+
+func TestChooseEngineFileWins(t *testing.T) {
+	ep, err := ChooseEngine(EngineInputs{FileEngine: "docker", Found: []engine.Endpoint{rootless, docker}, WithContainer: []engine.Endpoint{rootless}})
+	if err != nil || ep.Kind != engine.Docker {
+		t.Fatalf("%+v %v", ep, err)
+	}
+	// A pinned host selects that endpoint.
+	ep, err = ChooseEngine(EngineInputs{FileEngine: "podman", FileHost: rootful.Host, Found: []engine.Endpoint{rootless, rootful}})
+	if err != nil || ep.Host != rootful.Host {
+		t.Fatalf("%+v %v", ep, err)
+	}
+	// engine: podman without a pin: rootless first.
+	ep, err = ChooseEngine(EngineInputs{FileEngine: "podman", Found: []engine.Endpoint{docker, rootless, rootful}})
+	if err != nil || ep.Host != rootless.Host {
+		t.Fatalf("%+v %v", ep, err)
+	}
+}
+
+func TestChooseEngineExistingContainerPodmanFirst(t *testing.T) {
+	ep, err := ChooseEngine(EngineInputs{WithContainer: []engine.Endpoint{docker, rootful}, Found: []engine.Endpoint{rootless, rootful, docker}})
+	if err != nil || ep.Host != rootful.Host {
+		t.Fatalf("%+v %v", ep, err)
+	}
+	ep, err = ChooseEngine(EngineInputs{WithContainer: []engine.Endpoint{docker}, Found: []engine.Endpoint{rootless, docker}})
+	if err != nil || ep.Kind != engine.Docker {
+		t.Fatalf("%+v %v", ep, err)
+	}
+}
+
+func TestChooseEngineSingleFound(t *testing.T) {
+	p := newPrompt()
+	ep, err := ChooseEngine(EngineInputs{Found: []engine.Endpoint{docker}, Interactive: true, Prompt: p})
+	if err != nil || ep.Kind != engine.Docker || len(p.asked) != 0 {
+		t.Fatalf("%+v %v %v", ep, err, p.asked)
+	}
+}
+
+func TestChooseEngineAsksWithPodmanDefault(t *testing.T) {
+	p := newPrompt()
+	ep, err := ChooseEngine(EngineInputs{Found: []engine.Endpoint{rootless, docker}, Interactive: true, Prompt: p})
+	if err != nil || ep.Host != rootless.Host || len(p.asked) != 1 {
+		t.Fatalf("%+v %v %v", ep, err, p.asked)
+	}
+	if len(p.askedOpts) != 2 || p.askedOpts[0] != "Podman (rootless)" || p.askedOpts[1] != "Docker" {
+		t.Errorf("options %v", p.askedOpts)
+	}
+	p = newPrompt()
+	p.choice = 1
+	ep, _ = ChooseEngine(EngineInputs{Found: []engine.Endpoint{rootless, docker}, Interactive: true, Prompt: p})
+	if ep.Kind != engine.Docker {
+		t.Errorf("%+v", ep)
+	}
+}
+
+func TestChooseEngineNoTerminalTakesPodman(t *testing.T) {
+	p := newPrompt()
+	ep, err := ChooseEngine(EngineInputs{Found: []engine.Endpoint{rootless, rootful, docker}, Prompt: p})
+	if err != nil || ep.Host != rootless.Host || len(p.asked) != 0 {
+		t.Fatalf("%+v %v", ep, err)
+	}
+}
+
+func TestChooseEngineConfiguredMissingAsks(t *testing.T) {
+	p := newPrompt()
+	ep, err := ChooseEngine(EngineInputs{FileEngine: "podman", Found: []engine.Endpoint{docker}, Interactive: true, Prompt: p, ConfigPath: "/c/config.yaml"})
+	if err != nil || ep.Kind != engine.Docker || len(p.asked) != 1 {
+		t.Fatalf("%+v %v %v", ep, err, p.asked)
+	}
+	if !strings.Contains(p.asked[0], "podman") || !strings.Contains(p.asked[0], "Docker") {
+		t.Errorf("question: %q", p.asked[0])
+	}
+}
+
+func TestChooseEngineConfiguredMissingNoTerminalFails(t *testing.T) {
+	_, err := ChooseEngine(EngineInputs{FileEngine: "podman", Found: []engine.Endpoint{docker}, ConfigPath: "/c/config.yaml"})
+	if err == nil || !strings.Contains(err.Error(), "--engine") || !strings.Contains(err.Error(), "/c/config.yaml") {
+		t.Fatalf("%v", err)
+	}
+	_, err = ChooseEngine(EngineInputs{Option: "docker", Found: []engine.Endpoint{rootless}, ConfigPath: "/c/config.yaml"})
+	if err == nil || !strings.Contains(err.Error(), "--engine") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestChooseEngineNoneListsAttempts(t *testing.T) {
+	_, err := ChooseEngine(EngineInputs{Attempts: []engine.Attempt{
+		{Host: "unix:///run/podman/podman.sock", Err: errors.New("no such file")},
+		{Host: "unix:///var/run/docker.sock", Err: errors.New("refused")},
+	}})
+	if err == nil {
+		t.Fatal("nil")
+	}
+	for _, s := range []string{"unix:///run/podman/podman.sock: no such file", "unix:///var/run/docker.sock: refused"} {
+		if !strings.Contains(err.Error(), s) {
+			t.Errorf("missing %q in %v", s, err)
+		}
+	}
+}
+
+func TestChoosePortsOrder(t *testing.T) {
+	c := &Ports{7000, 7443}
+	in := PortInputs{Option: Ports{HTTPS: 9443}, File: Ports{HTTP: 9080, HTTPS: 9444}, Container: c, Default: Ports{80, 443}, Suggest: Ports{8081, 8444}}
+	if got := ChoosePorts(in); got != (Ports{9080, 9443}) {
+		t.Errorf("mix: %+v", got)
+	}
+	in.File = Ports{}
+	if got := ChoosePorts(in); got != (Ports{7000, 9443}) {
+		t.Errorf("container: %+v", got)
+	}
+	in.Container = nil
+	if got := ChoosePorts(in); got != (Ports{80, 9443}) {
+		t.Errorf("default: %+v", got)
+	}
+	// The question is skipped when a port is still open? No: it asks for the open ones.
+	p := newPrompt()
+	in = PortInputs{FirstSetup: true, Interactive: true, Suggest: Ports{8081, 8444}, Default: Ports{80, 443}, Prompt: p}
+	if got := ChoosePorts(in); got != (Ports{8081, 8444}) || len(p.asked) != 1 {
+		t.Errorf("question: %+v %v", got, p.asked)
+	}
+}
+
+func TestChoosePortsQuestionOnlyFirstSetupInTerminal(t *testing.T) {
+	for _, c := range []struct{ first, term bool }{{false, true}, {true, false}, {false, false}} {
+		p := newPrompt()
+		got := ChoosePorts(PortInputs{FirstSetup: c.first, Interactive: c.term, Suggest: Ports{8081, 8444}, Default: Ports{8080, 8443}, Prompt: p})
+		if got != (Ports{8080, 8443}) || len(p.asked) != 0 {
+			t.Errorf("%+v: %+v %v", c, got, p.asked)
+		}
+	}
+	// With an option for HTTP only, the question still offers the pair; the option wins.
+	p := newPrompt()
+	got := ChoosePorts(PortInputs{Option: Ports{HTTP: 81}, FirstSetup: true, Interactive: true, Suggest: Ports{8081, 8444}, Default: Ports{80, 443}, Prompt: p})
+	if got != (Ports{81, 8444}) {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestTerminalPrompterDefaultOnEnter(t *testing.T) {
+	var out bytes.Buffer
+	pr := TerminalPrompter(strings.NewReader("\n"), &out)
+	i, err := pr.Choose("Which engine?", []string{"Podman (rootless)", "Docker"}, 0)
+	if err != nil || i != 0 {
+		t.Fatalf("%d %v", i, err)
+	}
+	want := "Which engine? [1] Podman (rootless)  [2] Docker  (default 1): "
+	if out.String() != want {
+		t.Errorf("question %q", out.String())
+	}
+}
+
+func TestTerminalPrompterAnswers(t *testing.T) {
+	var out bytes.Buffer
+	pr := TerminalPrompter(strings.NewReader("9\nx\n2\n"), &out)
+	i, err := pr.Choose("Q?", []string{"A", "B"}, 0)
+	if err != nil || i != 1 {
+		t.Fatalf("%d %v", i, err)
+	}
+	// Three bad answers: default.
+	pr = TerminalPrompter(strings.NewReader("9\n9\n9\n2\n"), &out)
+	if i, _ = pr.Choose("Q?", []string{"A", "B"}, 0); i != 0 {
+		t.Errorf("default after 3: %d", i)
+	}
+	// End of input: default.
+	pr = TerminalPrompter(strings.NewReader(""), &out)
+	if i, err = pr.Choose("Q?", []string{"A", "B"}, 1); err != nil || i != 1 {
+		t.Errorf("eof: %d %v", i, err)
+	}
+}
+
+func TestTerminalPrompterPorts(t *testing.T) {
+	var out bytes.Buffer
+	pr := TerminalPrompter(strings.NewReader("\n\n"), &out)
+	got, err := pr.Ports("Ports?", Ports{8080, 8443})
+	if err != nil || got != (Ports{8080, 8443}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	out.Reset()
+	pr = TerminalPrompter(strings.NewReader("0\n70000\nabc\n9090\n9443\n"), &out)
+	got, _ = pr.Ports("Ports?", Ports{80, 443})
+	// Three invalid answers for HTTP: default 80; then HTTPS 9090.
+	if got != (Ports{80, 9090}) {
+		t.Errorf("%+v", got)
+	}
+	out.Reset()
+	pr = TerminalPrompter(strings.NewReader("8000\n8000\n8001\n"), &out)
+	got, _ = pr.Ports("Ports?", Ports{80, 443})
+	if got != (Ports{8000, 8001}) {
+		t.Errorf("same port: %+v", got)
+	}
+}
+
+func TestParseUnprivAndInUse(t *testing.T) {
+	if n, err := parseUnpriv("1024\n"); err != nil || n != 1024 {
+		t.Errorf("%d %v", n, err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skip("no loopback listener")
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	if !OSInUse(port) {
+		t.Error("open port not reported")
+	}
+	_ = ln.Close()
+	if OSInUse(port) {
+		t.Error("closed port reported")
+	}
+}
