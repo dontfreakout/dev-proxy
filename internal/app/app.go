@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"golang.org/x/term"
 
@@ -123,9 +124,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 		fmt.Fprintln(env.Stdout, "dev-proxy version "+buildinfo.Version)
 		return 0
 	case inv.PrepareUpdate:
-		// The behavior of bash 1.3.0. The readiness check for the
-		// hand-over comes with the launcher self-update.
-		return 0
+		return r.prepareUpdate(ctx, inv)
 	}
 	for _, w := range inv.Warnings {
 		fmt.Fprintln(env.Stderr, w)
@@ -180,13 +179,7 @@ func (r *runner) bold(s string) string {
 func (r *runner) proxyCommand(ctx context.Context, inv cli.Invocation) int {
 	env := r.env
 	hooks := testhooks.FromEnv(env.Getenv)
-	defContainer, defNetwork := defaultContainer, defaultNetwork
-	if hooks.DefaultContainer != "" {
-		defContainer = hooks.DefaultContainer
-	}
-	if hooks.DefaultNetwork != "" {
-		defNetwork = hooks.DefaultNetwork
-	}
+	defContainer, defNetwork := defaultNames(hooks)
 	name, network := inv.Container, inv.Network
 	if name == "" {
 		name = defContainer
@@ -349,6 +342,94 @@ func (r *runner) proxyCommand(ctx context.Context, inv cli.Invocation) int {
 		return r.fail(err)
 	}
 	return 0
+}
+
+// defaultNames returns the names of the configured container and network:
+// dev-proxy and proxy_network, or the test names of hooks.
+func defaultNames(hooks testhooks.Hooks) (container, network string) {
+	container, network = defaultContainer, defaultNetwork
+	if hooks.DefaultContainer != "" {
+		container = hooks.DefaultContainer
+	}
+	if hooks.DefaultNetwork != "" {
+		network = hooks.DefaultNetwork
+	}
+	return container, network
+}
+
+// prepareUpdate is "--prepare-update <original arguments>", the contract of
+// the hand-over from bash 1.3.0: the old script runs it (through the
+// bootstrap) before it hands "update" over to this version. It checks,
+// without changing anything, that this version can update the container
+// named by the arguments (-c, else the default name):
+//
+//   - exit 0 when the container is on an engine that this version can use
+//     (a unix socket with engine API 1.40 or later: Connect checks it);
+//   - exit 0 when no usable engine has the container, at least one usable
+//     engine answers, and no engine could hold it unseen;
+//   - else exit 1 with one line that names the problem.
+//
+// An engine that answers but cannot be used (API too old, inspect fails),
+// or a Docker endpoint that is not a unix socket, could hold the container:
+// then the old script must keep the update.
+func (r *runner) prepareUpdate(ctx context.Context, inv cli.Invocation) int {
+	env := r.env
+	name := inv.Container
+	if name == "" {
+		name, _ = defaultNames(testhooks.FromEnv(env.Getenv))
+	}
+	conns := &connections{connect: env.Connect}
+	defer conns.close()
+	found, attempts := env.Discover(ctx)
+
+	var problems []string
+	usable := 0
+	for _, ep := range found {
+		cl, err := conns.get(ctx, ep)
+		if err != nil {
+			problems = append(problems, err.Error())
+			continue
+		}
+		usable++
+		_, ok, err := cl.Container(ctx, name)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", ep.Desc, err))
+			continue
+		}
+		if ok {
+			return 0
+		}
+	}
+	for _, a := range attempts {
+		// engine.Discover reports a Docker endpoint that it cannot use
+		// (DOCKER_HOST or a context that is not unix://) as host "docker".
+		// A missing or closed socket is no engine.
+		if a.Host == "docker" {
+			problems = append(problems, a.Err.Error())
+		}
+	}
+	if len(problems) > 0 {
+		fmt.Fprintf(env.Stderr, "dev-proxy: cannot reach the engine of container %s: %s\n", name, singleLine(problems[0]))
+		return 1
+	}
+	if usable > 0 {
+		return 0
+	}
+	tried := make([]string, len(attempts))
+	for i, a := range attempts {
+		tried[i] = a.Host + ": " + singleLine(a.Err.Error())
+	}
+	msg := "dev-proxy: no container engine found. Start Podman or Docker."
+	if len(tried) > 0 {
+		msg += " Tried " + strings.Join(tried, "; ")
+	}
+	fmt.Fprintln(env.Stderr, msg)
+	return 1
+}
+
+// singleLine joins the lines of s with spaces: the bootstrap shows one line.
+func singleLine(s string) string {
+	return strings.ReplaceAll(strings.TrimSpace(s), "\n", " ")
 }
 
 // newProxy returns the Proxy on client, with the update check of this run.

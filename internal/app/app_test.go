@@ -52,6 +52,7 @@ type harness struct {
 	interactive bool // stdin and stdout are terminals
 	prompt      *fakePrompt
 	beforeUpd   func(ctx context.Context, args []string) (int, bool)
+	attempts    []engine.Attempt
 	// selfUpdate wires the real self-update step into "update", with the
 	// fake hand-over below.
 	selfUpdate  bool
@@ -114,7 +115,7 @@ func (h *harness) run(args ...string) int {
 		Terminal:    h.terminal,
 		Interactive: h.interactive,
 		Discover: func(context.Context) ([]engine.Endpoint, []engine.Attempt) {
-			return h.found, nil
+			return h.found, h.attempts
 		},
 		Connect: func(_ context.Context, ep engine.Endpoint) (engine.Client, error) {
 			if err := h.connectErr[ep.Host]; err != nil {
@@ -1184,5 +1185,157 @@ func TestAppSelfUpdateCommand(t *testing.T) {
 	}
 	if got := h.fake().Recorded(); len(got) != 0 {
 		t.Errorf("engine used: %q", got)
+	}
+}
+
+// oneLine checks that s is exactly one line and returns it without "\n".
+func oneLine(t *testing.T, s string) string {
+	t.Helper()
+	if strings.Count(s, "\n") != 1 || !strings.HasSuffix(s, "\n") {
+		t.Errorf("not one line: %q", s)
+	}
+	return strings.TrimSuffix(s, "\n")
+}
+
+// "--prepare-update <args>" (the bootstrap runs it for the hand-over from
+// bash 1.3.0): exit 0 when the container of the arguments is on an engine
+// that this version can use.
+func TestPrepareUpdateOKWithReachableContainer(t *testing.T) {
+	h := newHarness(t, rootlessPodman, docker)
+	h.fakes[docker.Host].Containers["dev-proxy"] = container("dev-proxy", "running", "80", "443")
+	if code := h.run("--prepare-update", "update"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+	if h.out.Len()+h.err.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q", h.out.String(), h.err.String())
+	}
+
+	// -c names the container; an old engine without it does not count. The
+	// rest of the arguments is read leniently.
+	h = newHarness(t, rootlessPodman, docker)
+	h.fakes[rootlessPodman.Host].Containers["dp-unit-proxy"] = container("dp-unit-proxy", "running", "80", "443")
+	h.connectErr[docker.Host] = errors.New("Docker uses engine API 1.39; dev-proxy needs 1.40 or later (Docker 19.03, Podman 3)")
+	if code := h.run("--prepare-update", "update", "-c", "dp-unit-proxy", "--bogus", "-s"); code != 0 {
+		t.Errorf("-c: exit %d; stderr %q", code, h.err.String())
+	}
+
+	// The test default name is the default.
+	h = newHarness(t, rootlessPodman, docker)
+	h.env["DEV_PROXY_TEST_DEFAULT_CONTAINER"] = "dp-test-proxy"
+	h.fakes[rootlessPodman.Host].Containers["dp-test-proxy"] = container("dp-test-proxy", "running", "80", "443")
+	h.connectErr[docker.Host] = errors.New("Docker uses engine API 1.39")
+	if code := h.run("--prepare-update", "update"); code != 0 {
+		t.Errorf("test default name: exit %d; stderr %q", code, h.err.String())
+	}
+}
+
+func TestPrepareUpdateFailsWhenEngineTooOld(t *testing.T) {
+	tooOld := "Podman (rootless) uses engine API 1.39; dev-proxy needs 1.40 or later (Docker 19.03, Podman 3)"
+	h := newHarness(t)
+	h.connectErr[rootlessPodman.Host] = errors.New(tooOld)
+	if code := h.run("--prepare-update", "update", "-c", "dp-unit-proxy"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if got, want := oneLine(t, h.err.String()), "dev-proxy: cannot reach the engine of container dp-unit-proxy: "+tooOld; got != want {
+		t.Errorf("stderr %q, want %q", got, want)
+	}
+
+	// The container may be on the old engine: a usable engine without it
+	// is not enough.
+	h = newHarness(t, rootlessPodman, docker)
+	h.connectErr[docker.Host] = errors.New("Docker uses engine API 1.38")
+	if code := h.run("--prepare-update", "update"); code != 1 {
+		t.Errorf("old Docker: exit %d", code)
+	}
+	if got := oneLine(t, h.err.String()); !strings.HasPrefix(got, "dev-proxy: cannot reach the engine of container dev-proxy: ") || !strings.Contains(got, "1.38") {
+		t.Errorf("old Docker: stderr %q", got)
+	}
+
+	// A Docker endpoint that the launcher cannot use (not unix://).
+	h = newHarness(t)
+	h.attempts = []engine.Attempt{{Host: "docker", Err: errors.New(`DOCKER_HOST tcp://192.0.2.1:2375: only unix:// endpoints are supported`)}}
+	if code := h.run("--prepare-update", "update"); code != 1 {
+		t.Errorf("tcp Docker: exit %d", code)
+	}
+	if got := oneLine(t, h.err.String()); !strings.Contains(got, "tcp://192.0.2.1:2375") {
+		t.Errorf("tcp Docker: stderr %q", got)
+	}
+
+	// An engine that cannot inspect the container.
+	h = newHarness(t)
+	h.fake().Errors["container"] = errors.New("permission denied")
+	if code := h.run("--prepare-update", "update"); code != 1 {
+		t.Errorf("inspect error: exit %d", code)
+	}
+	if got := oneLine(t, h.err.String()); !strings.Contains(got, "permission denied") {
+		t.Errorf("inspect error: stderr %q", got)
+	}
+
+	// No engine at all.
+	h = newHarness(t)
+	h.found = nil
+	h.attempts = []engine.Attempt{
+		{Host: "unix:///run/user/1000/podman/podman.sock", Err: errors.New("no such file or directory")},
+		{Host: "unix:///var/run/docker.sock", Err: errors.New("permission denied")},
+	}
+	if code := h.run("--prepare-update", "update"); code != 1 {
+		t.Errorf("no engine: exit %d", code)
+	}
+	if got := oneLine(t, h.err.String()); !strings.HasPrefix(got, "dev-proxy: no container engine found") || !strings.Contains(got, "/var/run/docker.sock: permission denied") {
+		t.Errorf("no engine: stderr %q", got)
+	}
+}
+
+// No container anywhere: one usable engine is enough. Endpoints that do
+// not exist are no problem.
+func TestPrepareUpdateOKWithoutContainer(t *testing.T) {
+	h := newHarness(t)
+	h.attempts = []engine.Attempt{{Host: "unix:///var/run/docker.sock", Err: errors.New("no such file or directory")}}
+	if code := h.run("--prepare-update", "update", "-c", "dp-unit-proxy"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+	if h.out.Len()+h.err.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q", h.out.String(), h.err.String())
+	}
+	h = newHarness(t, rootlessPodman, docker)
+	if code := h.run("--prepare-update"); code != 0 {
+		t.Errorf("two engines, no arguments: exit %d; stderr %q", code, h.err.String())
+	}
+}
+
+// Prepare only reads: no engine change, no config file, no certs folder,
+// no question, no network.
+func TestPrepareUpdateChangesNothing(t *testing.T) {
+	for _, args := range [][]string{
+		{"--prepare-update", "update"},
+		{"--prepare-update", "update", "-s", "9443", "-i", "9080"},
+		{"--prepare-update"},
+		{"--prepare-update", "update", "-c", "dp-none", "-n", "dp_none"},
+	} {
+		h := newHarness(t, rootlessPodman, docker)
+		h.interactive = true
+		h.prompt = &fakePrompt{}
+		log := filepath.Join(h.home, "calls.log")
+		h.env["DEV_PROXY_TEST_CALL_LOG"] = log
+		h.fakes[docker.Host].Containers["dev-proxy"] = container("dev-proxy", "exited", "80", "443")
+		if code := h.run(args...); code != 0 {
+			t.Errorf("%q: exit %d; stderr %q", args, code, h.err.String())
+		}
+		for host, f := range h.fakes {
+			if got := f.Recorded(); len(got) != 0 {
+				t.Errorf("%q: %s: calls %q", args, host, got)
+			}
+		}
+		if got := h.fakes[docker.Host].Containers["dev-proxy"].State; got != "exited" {
+			t.Errorf("%q: container state %s", args, got)
+		}
+		for _, p := range []string{h.configPath(), h.certsDir(), log} {
+			if _, err := os.Stat(p); err == nil {
+				t.Errorf("%q: %s exists", args, p)
+			}
+		}
+		if len(h.prompt.asked) != 0 || h.out.Len() != 0 {
+			t.Errorf("%q: questions %q, stdout %q", args, h.prompt.asked, h.out.String())
+		}
 	}
 }
