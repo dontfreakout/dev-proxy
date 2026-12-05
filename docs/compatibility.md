@@ -32,7 +32,7 @@ The image must keep the following:
 | `LABEL version` | Old scripts read it with `inspect --format {{.Config.Labels.version}}`. |
 | Default entrypoint and command | Clients do not override them. A container restart (`unless-stopped`) works. |
 | `http(s)://localhost[:port]/` | Shows the vhost page. `/vhosts.json` is a JSON array, `[{"name": "...", "url": "..."}]`, and `[]` when there are no vhosts. |
-| `/certs/RootCa.crt` | Downloadable from the vhost page. It is the only file served under `/certs/`. Every other path under `/certs/` returns 404. |
+| `/certs/RootCa.crt` | Downloadable from the vhost page, with the no-cache headers of the vhost page (`Cache-Control: no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0` and `Pragma: no-cache`), so a browser gets a renewed root. It is the only file served under `/certs/`. Every other path under `/certs/` returns 404. |
 | Unknown host | HTTP 301 to `https://localhost[:HTTPS_PORT]` when the shared certificate exists, else to `http://localhost:<HTTP_PORT>`. Over HTTP and HTTPS. |
 | Upstream variables | `VIRTUAL_HOST` (comma list), `VIRTUAL_PORT` and `VIRTUAL_PROTO` keep their meaning. `VIRTUAL_PROTO` accepts `http`, `https`, `uwsgi`, `fastcgi` and `grpc`. |
 | Headers to apps | The request headers that apps receive (`Host`, `X-Forwarded-*`, `X-Real-IP`, `X-Original-URI`) stay as in nginx-proxy 1.2.2, on default and custom ports. Response buffering is off and upstream keepalive is off by default (a container label can turn it on). |
@@ -104,7 +104,7 @@ Integration cases are in `tests/cases/`. `tests/run.sh` runs `start_and_route` o
 | Apps without `VIRTUAL_PORT`, several names in `VIRTUAL_HOST`, restart with the default command, root kept | `tests/cases/upstream_basics.sh` |
 | FastCGI, no keepalive, no buffering, `X-Forwarded-Host` with port (this assertion runs only when the HTTPS port is not 443), websocket, `ca.crt` does not enable client certificates | `tests/cases/compat_upstream.sh` |
 | Apps that start at the same moment get one shared certificate | `tests/cases/concurrent_start.sh` |
-| Only `RootCa.crt` is served under `/certs/`, no key and no fallback page, also for a foreign root with a `0644` key | `tests/cases/certs_exposure.sh` |
+| Only `RootCa.crt` is served under `/certs/`, with no-cache headers, no key and no fallback page, also for a foreign root with a `0644` key | `tests/cases/certs_exposure.sh` |
 | Vhost page without internet (local Tailwind) | `tests/cases/offline_page.sh` |
 | Zero vhosts: `[]`, the `--list` answer of 1.2.12, exit codes, the last line of `start-proxy.sh list`, nginx reload after the last app stops | `tests/cases/zero_vhosts.sh` |
 | Root CA reuse, 10-year roots, warnings in the log and in the script, no replacement of roots, a failed openssl step keeps the old certificate | `tests/cases/root_ca.sh` |

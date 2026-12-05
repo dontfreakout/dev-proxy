@@ -16,6 +16,11 @@ for p in /certs/RootCa.key /certs/shared.key /certs/RootCa.pem /certs/RootCa.srl
 	assert_not_contains "$(dp_curl https localhost "$p")" "DevProxy Virtual Hosts" "$p has no vhost page"
 done
 assert_eq "$(cat "$DP_CERTS/RootCa.crt")" "$(dp_curl https localhost /certs/RootCa.crt)" "root cert still served"
+# Never cached (as in 1.2.12): after a renewal the browser gets the new root.
+# (lower case: HTTP/2 header names are lower case)
+headers=$(dp_curl https localhost /certs/RootCa.crt -o /dev/null -D - | tr -d '\r' | tr '[:upper:]' '[:lower:]')
+assert_line "$headers" "cache-control: no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0" "root cert is not cached"
+assert_line "$headers" "pragma: no-cache" "root cert has Pragma: no-cache"
 
 # A different root name (ROOTCA), with the image started directly
 dp_setup

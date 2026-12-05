@@ -114,6 +114,10 @@ server {
     root /app/html;
     location = /certs/{{ . }}.crt {
         alias /etc/nginx/certs/{{ . }}.crt;
+        {{- /* as "location /" in 1.2.12: after a renewal the browser gets the new root */}}
+        add_header Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0";
+        add_header Pragma "no-cache";
+        expires off;
     }
     location ^~ /certs/ {
         return 404;
