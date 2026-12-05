@@ -320,3 +320,75 @@ func TestParseUnprivAndInUse(t *testing.T) {
 		t.Error("closed port reported")
 	}
 }
+
+// A pinned host without an engine key: the endpoint of that host, of the
+// kind it answers as. It wins over the other engines and over "today's
+// choice".
+func TestChooseEnginePinnedHostWithoutEngine(t *testing.T) {
+	custom := engine.Endpoint{Kind: engine.Docker, Host: "unix:///srv/docker/engine.sock", Desc: "Docker"}
+	ep, err := ChooseEngine(EngineInputs{FileHost: custom.Host, Found: []engine.Endpoint{custom, rootless}})
+	if err != nil || ep.Host != custom.Host {
+		t.Fatalf("%+v %v", ep, err)
+	}
+	podman := engine.Endpoint{Kind: engine.Podman, Host: "unix:///home/u/podman.sock", Desc: "Podman"}
+	p := newPrompt()
+	ep, err = ChooseEngine(EngineInputs{FileHost: podman.Host, Found: []engine.Endpoint{podman, rootless, docker}, Interactive: true, Prompt: p})
+	if err != nil || ep.Host != podman.Host || len(p.asked) != 0 {
+		t.Fatalf("%+v %v %v", ep, err, p.asked)
+	}
+	// --engine for another engine: the pin does not count.
+	ep, err = ChooseEngine(EngineInputs{Option: "docker", FileHost: podman.Host, Found: []engine.Endpoint{podman, rootless, docker}})
+	if err != nil || ep.Host != docker.Host {
+		t.Fatalf("option: %+v %v", ep, err)
+	}
+}
+
+// A pinned host that does not answer: an error that names the file and the
+// host (and the reason), never another engine without a question.
+func TestChooseEnginePinnedHostNotAnswering(t *testing.T) {
+	host := "unix:///srv/gone.sock"
+	atts := []engine.Attempt{{Host: host, Err: errors.New("connect: no such file or directory")}}
+	for name, found := range map[string][]engine.Endpoint{"others found": {rootless, docker}, "none found": nil} {
+		for _, fileEngine := range []string{"", "docker"} {
+			_, err := ChooseEngine(EngineInputs{FileEngine: fileEngine, FileHost: host, Found: found, Attempts: atts, ConfigPath: "/c/config.yaml"})
+			if err == nil {
+				t.Fatalf("%s, engine %q: no error", name, fileEngine)
+			}
+			for _, s := range []string{host, "/c/config.yaml", "no such file or directory", "--engine"} {
+				if !strings.Contains(err.Error(), s) {
+					t.Errorf("%s, engine %q: %q does not contain %q", name, fileEngine, err, s)
+				}
+			}
+		}
+	}
+	// In a terminal: the question names the host, the answer is used.
+	p := newPrompt()
+	p.choice = 1
+	ep, err := ChooseEngine(EngineInputs{FileHost: host, Found: []engine.Endpoint{rootless, docker}, Attempts: atts, ConfigPath: "/c/config.yaml", Interactive: true, Prompt: p})
+	if err != nil || ep.Host != docker.Host || len(p.asked) != 1 || !strings.Contains(p.asked[0], host) {
+		t.Fatalf("%+v %v %v", ep, err, p.asked)
+	}
+}
+
+// The message of a configured engine that does not answer has the reason of
+// that engine (for example a tcp:// DOCKER_HOST).
+func TestChooseEngineConfiguredMissingNamesTheReason(t *testing.T) {
+	atts := []engine.Attempt{
+		{Host: rootful.Host, Kind: engine.Podman, Err: errors.New("permission denied")},
+		{Host: "docker", Kind: engine.Docker, Err: errors.New(`docker host "tcp://h:1" uses the scheme "tcp"; only unix:// is supported`)},
+	}
+	_, err := ChooseEngine(EngineInputs{FileEngine: "docker", Found: []engine.Endpoint{rootless}, Attempts: atts, ConfigPath: "/c/config.yaml"})
+	if err == nil || !strings.Contains(err.Error(), "only unix:// is supported") || strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("%v", err)
+	}
+	for _, s := range []string{`"docker"`, "--engine", "/c/config.yaml", "Podman (rootless)"} {
+		if !strings.Contains(err.Error(), s) {
+			t.Errorf("%q does not contain %q", err, s)
+		}
+	}
+	p := newPrompt()
+	_, _ = ChooseEngine(EngineInputs{FileEngine: "docker", Found: []engine.Endpoint{rootless}, Attempts: atts, Interactive: true, Prompt: p})
+	if len(p.asked) != 1 || !strings.Contains(p.asked[0], "only unix:// is supported") {
+		t.Errorf("question %v", p.asked)
+	}
+}

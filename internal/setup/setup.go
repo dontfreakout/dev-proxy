@@ -26,26 +26,41 @@ type EngineInputs struct {
 
 // ChooseEngine follows the rules of the spec "Engine choice", in order.
 //
+// A pinned host (FileHost) counts first: without --engine, or when --engine
+// names the engine of the config file. Without an engine key the pinned
+// endpoint has the kind that its socket answers as.
+//
 // "Today's choice" is the first found endpoint: discovery lists rootless
 // Podman, then rootful Podman, then Docker.
 func ChooseEngine(in EngineInputs) (engine.Endpoint, error) {
-	if len(in.Found) == 0 && len(in.WithContainer) == 0 {
+	pinned := pinnedHost(in)
+	if pinned == "" && len(in.Found) == 0 && len(in.WithContainer) == 0 {
 		return engine.Endpoint{}, noEngineError(in.Attempts)
 	}
 
-	configured, fromOption := in.Option, true
+	configured := in.Option
 	if configured == "" {
-		configured, fromOption = in.FileEngine, false
+		configured = in.FileEngine
+	}
+	kind := engine.Kind(strings.ToLower(configured))
+	if configured != "" && kind != engine.Podman && kind != engine.Docker {
+		return engine.Endpoint{}, fmt.Errorf("unknown engine %q: use podman or docker", configured)
+	}
+	if pinned != "" {
+		for _, ep := range in.Found {
+			if ep.Host == pinned {
+				return ep, nil
+			}
+		}
+		return pinnedMissing(in, pinned)
 	}
 	if configured != "" {
-		kind := engine.Kind(strings.ToLower(configured))
-		if kind != engine.Podman && kind != engine.Docker {
-			return engine.Endpoint{}, fmt.Errorf("unknown engine %q: use podman or docker", configured)
+		for _, ep := range in.Found {
+			if ep.Kind == kind {
+				return ep, nil
+			}
 		}
-		if ep, ok := findConfigured(in, kind, fromOption); ok {
-			return ep, nil
-		}
-		return configuredMissing(in, configured)
+		return configuredMissing(in, configured, kind)
 	}
 
 	if len(in.WithContainer) > 0 {
@@ -66,39 +81,82 @@ func ChooseEngine(in EngineInputs) (engine.Endpoint, error) {
 	return in.Found[0], nil
 }
 
-func findConfigured(in EngineInputs, kind engine.Kind, fromOption bool) (engine.Endpoint, bool) {
-	// A pinned host counts when it belongs to the configured engine, also
-	// when --engine names that same engine.
-	if in.FileHost != "" && (!fromOption || kind == engine.Kind(strings.ToLower(in.FileEngine))) {
-		for _, ep := range in.Found {
-			if ep.Host == in.FileHost {
-				return ep, true
-			}
-		}
-		return engine.Endpoint{}, false
+// pinnedHost returns the host of the config file when it counts for this
+// run: always without --engine; with --engine only when it names the engine
+// of the config file.
+func pinnedHost(in EngineInputs) string {
+	if in.FileHost == "" {
+		return ""
 	}
-	for _, ep := range in.Found {
-		if ep.Kind == kind {
-			return ep, true
-		}
+	if in.Option == "" || strings.EqualFold(in.Option, in.FileEngine) {
+		return in.FileHost
 	}
-	return engine.Endpoint{}, false
+	return ""
 }
 
-func configuredMissing(in EngineInputs, configured string) (engine.Endpoint, error) {
+func configPathText(in EngineInputs) string {
+	if in.ConfigPath == "" {
+		return "the config file"
+	}
+	return in.ConfigPath
+}
+
+// reasons returns the errors of the attempts that match, as
+// ": <host>: <error>; ..." (the host only when it is a socket), or "".
+func reasons(atts []engine.Attempt, match func(engine.Attempt) bool) string {
+	var parts []string
+	for _, a := range atts {
+		if !match(a) || a.Err == nil {
+			continue
+		}
+		if strings.HasPrefix(a.Host, "unix://") {
+			parts = append(parts, a.Host+": "+a.Err.Error())
+		} else {
+			parts = append(parts, a.Err.Error())
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return ": " + strings.Join(parts, "; ")
+}
+
+func configuredMissing(in EngineInputs, configured string, kind engine.Kind) (engine.Endpoint, error) {
 	if len(in.Found) == 0 {
 		return engine.Endpoint{}, noEngineError(in.Attempts)
 	}
+	why := reasons(in.Attempts, func(a engine.Attempt) bool { return a.Kind == kind })
 	if in.Interactive && in.Prompt != nil {
-		return askEngine(in, fmt.Sprintf("The engine %q does not answer. Found: %s. Which engine do you want to use?", configured, describe(in.Found)))
+		return askEngine(in, fmt.Sprintf("The engine %q does not answer%s. Found: %s. Which engine do you want to use?", configured, why, describe(in.Found)))
 	}
-	cfg := in.ConfigPath
-	if cfg == "" {
-		cfg = "the config file"
+	cfg := configPathText(in)
+	return engine.Endpoint{}, fmt.Errorf(
+		"the engine %q does not answer%s. Found: %s. Start it, or choose another with --engine podman|docker, or change %s",
+		configured, why, describe(in.Found), cfg)
+}
+
+// pinnedMissing is a pinned host that does not answer: a question in a
+// terminal, else an error that names the host and the config file.
+func pinnedMissing(in EngineInputs, host string) (engine.Endpoint, error) {
+	cfg := configPathText(in)
+	why := ""
+	for _, a := range in.Attempts {
+		if a.Host == host && a.Err != nil {
+			why = ": " + a.Err.Error()
+			break
+		}
+	}
+	if len(in.Found) > 0 && in.Interactive && in.Prompt != nil {
+		return askEngine(in, fmt.Sprintf("The engine host %s of %s does not answer%s. Found: %s. Which engine do you want to use?",
+			host, cfg, why, describe(in.Found)))
+	}
+	found := ""
+	if len(in.Found) > 0 {
+		found = " Found: " + describe(in.Found) + "."
 	}
 	return engine.Endpoint{}, fmt.Errorf(
-		"the engine %q does not answer (found: %s). Start it, or choose another with --engine podman|docker, or change %s",
-		configured, describe(in.Found), cfg)
+		"the engine host %s of %s does not answer%s.%s Start it, or choose another with --engine podman|docker, or change %s",
+		host, cfg, why, found, cfg)
 }
 
 func askEngine(in EngineInputs, question string) (engine.Endpoint, error) {

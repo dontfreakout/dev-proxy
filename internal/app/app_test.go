@@ -61,6 +61,7 @@ type harness struct {
 	prompt      *fakePrompt
 	beforeUpd   func(ctx context.Context, args []string) (int, bool)
 	attempts    []engine.Attempt
+	pinned      []string // the pinned host of each discovery
 	// selfUpdate wires the real self-update step into "update", with the
 	// fake hand-over below.
 	selfUpdate  bool
@@ -124,7 +125,8 @@ func (h *harness) run(args ...string) int {
 		Script:      script,
 		Terminal:    h.terminal,
 		Interactive: h.interactive,
-		Discover: func(context.Context) ([]engine.Endpoint, []engine.Attempt) {
+		Discover: func(_ context.Context, pinned string) ([]engine.Endpoint, []engine.Attempt) {
+			h.pinned = append(h.pinned, pinned)
 			return h.found, h.attempts
 		},
 		Connect: func(_ context.Context, ep engine.Endpoint) (engine.Client, error) {
@@ -1692,5 +1694,120 @@ func TestCertInstallContainerOnHealthyEngineUsesItsRootName(t *testing.T) {
 	}
 	if !strings.Contains(h.out.String(), "dev-proxy-MyRoot.crt") {
 		t.Errorf("out %q", h.out.String())
+	}
+}
+
+// Two engines, no engine chosen: one engine cannot be checked (connect or
+// inspect fails) and the other has no container. The broken engine may hold
+// the container, so no command guesses: each fails with the engine, the
+// host and the error, and nothing is created.
+func TestAppFailsWhenAnEngineCannotBeChecked(t *testing.T) {
+	for _, broken := range []engine.Endpoint{docker, rootlessPodman} {
+		for _, variant := range []string{"inspect", "connect"} {
+			for _, cmd := range []string{"start", "update", "list", "stop", "uninstall", "status"} {
+				h := newHarness(t, rootlessPodman, docker)
+				if variant == "inspect" {
+					h.fakes[broken.Host].Errors["container"] = errors.New("engine broke")
+				} else {
+					h.connectErr[broken.Host] = errors.New("engine broke")
+				}
+				name := broken.Desc + "/" + variant + "/" + cmd
+				if code := h.run(cmd); code != 1 {
+					t.Errorf("%s: exit %d; stderr %q", name, code, h.err.String())
+				}
+				want := "cannot check engine " + broken.Desc + " (" + broken.Host + ") for container dev-proxy: engine broke"
+				if !strings.Contains(h.err.String(), want) || !strings.Contains(h.err.String(), "--engine") {
+					t.Errorf("%s: stderr %q, want %q and --engine", name, h.err.String(), want)
+				}
+				for _, ep := range []engine.Endpoint{rootlessPodman, docker} {
+					if got := h.fakes[ep.Host].Recorded(); len(got) != 0 {
+						t.Errorf("%s: calls on %s: %v", name, ep.Desc, got)
+					}
+				}
+				if _, ok := h.readConfig(); ok {
+					t.Errorf("%s: the config file was written", name)
+				}
+			}
+		}
+	}
+}
+
+// The container is on the healthy engine: that engine is used, also when
+// the other engine cannot be checked.
+func TestAppContainerOnTheHealthyEngineWorks(t *testing.T) {
+	for _, variant := range []string{"inspect", "connect"} {
+		h := newHarness(t, rootlessPodman, docker)
+		if variant == "inspect" {
+			h.fakes[rootlessPodman.Host].Errors["container"] = errors.New("engine broke")
+		} else {
+			h.connectErr[rootlessPodman.Host] = errors.New("engine broke")
+		}
+		h.fakes[docker.Host].Containers["dev-proxy"] = container("dev-proxy", "exited", "80", "443")
+		if code := h.run("start"); code != 0 {
+			t.Fatalf("%s: exit %d; stderr %q", variant, code, h.err.String())
+		}
+		if got := h.fakes[docker.Host].Containers["dev-proxy"].State; got != "running" {
+			t.Errorf("%s: the Docker container is %s", variant, got)
+		}
+	}
+}
+
+// --engine (or the engine of the config file) uses that engine only: a
+// broken other engine does not matter.
+func TestAppChosenEngineSkipsTheCheck(t *testing.T) {
+	h := newHarness(t, rootlessPodman, docker)
+	h.fakes[docker.Host].Errors["container"] = errors.New("engine broke")
+	if code := h.run("--engine", "podman", "list"); code != 0 {
+		t.Fatalf("--engine: exit %d; stderr %q", code, h.err.String())
+	}
+	h.writeConfig(config.File{Engine: "podman"})
+	if code := h.run("list"); code != 0 {
+		t.Fatalf("config file: exit %d; stderr %q", code, h.err.String())
+	}
+}
+
+// The "host" key of the config file goes to the discovery, and its endpoint
+// is used, also without an engine key.
+func TestAppUsesPinnedHost(t *testing.T) {
+	pinned := engine.Endpoint{Kind: engine.Docker, Host: "unix:///srv/docker/engine.sock", Mount: "/srv/docker/engine.sock", Desc: "Docker"}
+	h := newHarness(t, rootlessPodman, pinned)
+	h.writeConfig(config.File{Host: pinned.Host})
+	if code := h.run(); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+	if len(h.pinned) != 1 || h.pinned[0] != pinned.Host {
+		t.Errorf("discovery got %q", h.pinned)
+	}
+	if _, ok := h.fakes[pinned.Host].Containers["dev-proxy"]; !ok || len(h.fakes[rootlessPodman.Host].Containers) != 0 {
+		t.Error("the container is not on the pinned endpoint")
+	}
+	if f, _ := h.readConfig(); f.Host != pinned.Host || f.Engine != "docker" {
+		t.Errorf("config file %+v", f)
+	}
+	// cert-install reads the container of the pinned endpoint.
+	h.pinned = nil
+	h.writeRootCA("RootCa")
+	if code := h.run("cert-install", "--dry-run"); code != 0 || len(h.pinned) != 1 || h.pinned[0] != pinned.Host {
+		t.Errorf("cert-install: exit %d, discovery got %q", code, h.pinned)
+	}
+}
+
+// A pinned host that does not answer: no other engine, an error that names
+// the file and the host.
+func TestAppPinnedHostNotAnsweringFails(t *testing.T) {
+	h := newHarness(t, rootlessPodman)
+	host := "unix:///srv/gone.sock"
+	h.attempts = []engine.Attempt{{Host: host, Err: errors.New("connect: no such file or directory")}}
+	h.writeConfig(config.File{Host: host})
+	for _, cmd := range []string{"start", "cert-install"} {
+		if code := h.run(cmd); code != 1 {
+			t.Errorf("%s: exit %d", cmd, code)
+		}
+		if e := h.err.String(); !strings.Contains(e, host) || !strings.Contains(e, h.configPath()) {
+			t.Errorf("%s: stderr %q", cmd, e)
+		}
+	}
+	if len(h.fake().Containers) != 0 {
+		t.Error("a container was created on another engine")
 	}
 }

@@ -51,7 +51,8 @@ type Env struct {
 	// Prompt asks the setup questions. nil: setup.TerminalPrompter(Stdin, Stdout).
 	Prompt setup.Prompter
 	// Discover returns the engines that answer and the ones that did not.
-	Discover func(ctx context.Context) ([]engine.Endpoint, []engine.Attempt)
+	// pinned is the "host" of the config file, or "".
+	Discover func(ctx context.Context, pinned string) ([]engine.Endpoint, []engine.Attempt)
 	// Connect opens a client for an endpoint.
 	Connect func(ctx context.Context, ep engine.Endpoint) (engine.Client, error)
 	// SuggestPorts suggests the ports of a first setup. It may probe
@@ -90,8 +91,8 @@ func OSEnv() Env {
 		Script:      script,
 		Terminal:    term.IsTerminal(int(os.Stdout.Fd())),
 		Interactive: setup.Interactive(),
-		Discover: func(ctx context.Context) ([]engine.Endpoint, []engine.Attempt) {
-			return engine.Discover(ctx, sys)
+		Discover: func(ctx context.Context, pinned string) ([]engine.Endpoint, []engine.Attempt) {
+			return engine.Discover(ctx, sys, pinned)
 		},
 		Connect: func(ctx context.Context, ep engine.Endpoint) (engine.Client, error) {
 			return engine.Connect(ctx, ep, sys)
@@ -218,10 +219,13 @@ func (r *runner) proxyCommand(ctx context.Context, inv cli.Invocation) int {
 
 	conns := &connections{connect: env.Connect}
 	defer conns.close()
-	found, attempts := env.Discover(ctx)
+	found, attempts := env.Discover(ctx, file.Host)
 	var withContainer []engine.Endpoint
-	if inv.Engine == "" && file.Engine == "" && len(found) > 1 {
-		withContainer, _ = conns.having(ctx, found, name)
+	if !engineChosen(inv, file) && len(found) > 1 {
+		withContainer, err = conns.withContainer(ctx, found, name)
+		if err != nil {
+			return r.fail(err)
+		}
 	}
 	ep, err := setup.ChooseEngine(setup.EngineInputs{
 		Option:        inv.Engine,
@@ -386,7 +390,7 @@ func (r *runner) prepareUpdate(ctx context.Context, inv cli.Invocation) int {
 	}
 	conns := &connections{connect: env.Connect}
 	defer conns.close()
-	found, attempts := env.Discover(ctx)
+	found, attempts := env.Discover(ctx, "")
 
 	var problems []string
 	usable := 0
@@ -561,6 +565,27 @@ func (c *connections) having(ctx context.Context, found []engine.Endpoint, name 
 	return out, failed
 }
 
+// withContainer returns the endpoints of found that have the container
+// name. It fails when none has it and one could not be checked: that
+// engine may hold the container, so another engine must not take its place
+// (a second proxy, or a command on the wrong one).
+func (c *connections) withContainer(ctx context.Context, found []engine.Endpoint, name string) ([]engine.Endpoint, error) {
+	have, unchecked := c.having(ctx, found, name)
+	if len(have) == 0 && len(unchecked) > 0 {
+		u := unchecked[0]
+		return nil, fmt.Errorf("cannot check engine %s (%s) for container %s: %w. To use another engine, choose it with --engine podman|docker",
+			u.ep.Desc, u.ep.Host, name, u.err)
+	}
+	return have, nil
+}
+
+// engineChosen tells whether --engine or the config file (its engine or its
+// host) chooses the engine of this run. Else the engine that has the
+// container counts.
+func engineChosen(inv cli.Invocation, file config.File) bool {
+	return inv.Engine != "" || file.Engine != "" || file.Host != ""
+}
+
 func (c *connections) close() {
 	for _, cl := range c.clients {
 		_ = cl.Close()
@@ -690,19 +715,18 @@ func (r *runner) rootCAName(ctx context.Context, inv cli.Invocation, cfgPath str
 	}
 	conns := &connections{connect: env.Connect}
 	defer conns.close()
-	found, attempts := env.Discover(ctx)
-	if len(found) == 0 && inv.Engine == "" && file.Engine == "" {
+	found, attempts := env.Discover(ctx, file.Host)
+	chosen := engineChosen(inv, file)
+	if len(found) == 0 && !chosen {
 		return defaultRootCA, nil
 	}
 	var withContainer []engine.Endpoint
-	if inv.Engine == "" && file.Engine == "" && len(found) > 1 {
-		var unchecked []checkFailure
-		withContainer, unchecked = conns.having(ctx, found, name)
-		// No engine has the container, but one could not be asked: it may
-		// hold the container with another root CA name. Do not guess.
-		if len(withContainer) == 0 && len(unchecked) > 0 {
-			u := unchecked[0]
-			return "", fmt.Errorf("cannot check engine %s (%s) for container %s: %w", u.ep.Desc, u.ep.Host, name, u.err)
+	if !chosen && len(found) > 1 {
+		// An engine that could not be asked may hold the container with
+		// another root CA name: withContainer fails then. Do not guess.
+		withContainer, err = conns.withContainer(ctx, found, name)
+		if err != nil {
+			return "", err
 		}
 	}
 	ep, err := setup.ChooseEngine(setup.EngineInputs{
