@@ -7,6 +7,7 @@ Read [docs/compatibility.md](docs/compatibility.md) first. It lists what must no
 
 - `master` holds released code. Old copies of `start-proxy.sh` download `master`, so a merge to `master` publishes the script.
 - `develop` is the integration branch. Pre-releases are tagged on `develop`.
+- `release/X.Y.x` maintains a released line X.Y (for example `release/1.3.x`). Create it from the newest `vX.Y.N` tag, and only for tags from `v1.3.0` on. Older commits have the old workflow. See "Cut a maintenance release".
 - Work happens on feature branches. They reach `develop` through a pull request. Never commit to `develop` or `master` directly.
 
 The pull request workflow (`.github/workflows/pr.yml`) runs on pull requests to `develop` and `master`: shellcheck, unit tests, integration tests (Docker on amd64 and arm64, with default and high ports, and rootless Podman), and the differential test. For `master` it also checks that the version is a plain `X.Y.Z` (`ci/check-version.sh --stable`).
@@ -47,7 +48,8 @@ The version is in two places, and they must be equal:
 
 ## Which commits to tag
 
-Tag only commits on `develop`. Never push a `v*` tag before `develop` contains the release workflow (`.github/workflows/release.yml`).
+Tag only commits on `develop` or on the matching `release/X.Y.x` branch. The release workflow checks this with `ci/check-branch.sh`: the tagged commit must be an ancestor of `origin/develop`, or of `origin/release/X.Y.x` for the X.Y of the tag.
+Never push a `v*` tag before `develop` contains the release workflow (`.github/workflows/release.yml`).
 A tag push runs the workflows of the tagged commit. Until the 1.3.0 release, `master` and the older commits have the old workflow `build-deploy.yml`.
 A `v*` tag on such a commit runs that old workflow. It pushes the tag and `latest` to Docker Hub, also for a pre-release.
 
@@ -75,19 +77,44 @@ Keep this order. The images must exist before the script reaches `master`.
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
-3. Wait for the release workflow. It pushes `X.Y.Z` and `latest` to Docker Hub and GHCR, and moves GHCR `:dev` to the same build.
-4. Only then publish the script, as a fast-forward of `master` to the tagged commit (`^{commit}` makes this work for an annotated tag too):
+3. Wait for the release workflow. It pushes `X.Y.Z` to Docker Hub and GHCR. `latest` (Docker Hub and GHCR) goes only to the highest stable version, and GHCR `:dev` goes only to the highest version of all tags, stable or pre-release (`ci/tag-flags.sh` computes both).
+4. Only then publish the script, as a fast-forward of `master` to the tagged commit. Do this only for the highest stable version (`^{commit}` makes this work for an annotated tag too):
    ```sh
    git push origin 'vX.Y.Z^{commit}:refs/heads/master'
    ```
 
 Never merge to `master` before the images exist. Never push to `master` in any way other than a fast-forward.
-Never tag an older stable version after a newer one: the `latest` logic of the metadata action would then move Docker Hub `latest` (and GHCR `dev`) backwards.
 
 ### Promotion rule
 
 Release only when CI is green and a pre-release has run on `:dev` for at least one week without regressions.
 Testers, and the maintainer on rootless Podman, run it during this time.
+
+## Cut a maintenance release
+
+Use a `release/X.Y.x` branch to fix an older line X.Y while `develop` has moved on.
+
+1. Create the branch from the newest tag of the line, and push it:
+   ```sh
+   git switch -c release/X.Y.x vX.Y.N
+   git push -u origin release/X.Y.x
+   ```
+   A line that has no stable release yet branches from the last `develop` commit of that line, before `develop` moves on.
+2. Fix pull requests target `release/X.Y.x`.
+3. Make the same fix in its own pull request to `develop`, unless the fix does not apply there.
+4. Bump the versions and tag on the branch, as in "Cut a release". The promotion rule applies.
+5. A stable release can move `master`. After such a release, merge `release/X.Y.x` back into `develop` through a pull request. On conflicts, keep the versions and files of `develop`.
+   Without this merge, the next release from `develop` cannot fast-forward `master`. The release guard checks it.
+
+## Hand-over contract of `start-proxy.sh`
+
+The `update` command downloads the script from `master` first. When the download is a newer version, the old script hands the update over to it.
+Therefore every `start-proxy.sh` on `master` must keep this contract:
+
+- It accepts the option `--prepare-update`. The script prepares itself for the hand-over, never touches containers or networks, and exits with code 0 when it is ready. Any other exit code stops the hand-over.
+- It honors the environment variable `DEV_PROXY_HANDOVER=1`. With it, `update` skips its own download, because the old script has downloaded the script already.
+
+The old script runs `bash <new file> --prepare-update`, renames the new file over itself and starts it again with the same arguments and `DEV_PROXY_HANDOVER=1`. It removes nothing before this.
 
 ## Commit messages
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0-dev.2
+Pre-release. It is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:dev`), see [CONTRIBUTING.md](CONTRIBUTING.md).
+### Enhancements
+- `update` keeps the ports of the old container (`HTTP_PORT` and `HTTPS_PORT` of its environment). Before, `update` started the new container on the default ports. A port given with `-s`/`-i` or `SECURE_PORT`/`INSECURE_PORT` wins.
+- `update` downloads the new script first. When it is a newer version, the old script lets the new one do the update (`--prepare-update`, `DEV_PROXY_HANDOVER=1`). Nothing is removed before. When the new script cannot prepare, the update goes on with the old one. The contract is in [CONTRIBUTING.md](CONTRIBUTING.md).
+- Release branches `release/X.Y.x` for maintenance releases. Tags are allowed on `develop` or on the matching release branch. `latest` goes only to the highest stable version, and GHCR `:dev` only to the highest version of all tags.
+
 ## 1.3.0-dev.1
 Pre-release. It is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:dev`), see [CONTRIBUTING.md](CONTRIBUTING.md).
 ### Enhancements

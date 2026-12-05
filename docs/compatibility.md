@@ -67,6 +67,8 @@ Known differences that are accepted or not covered (also in the CHANGELOG):
 - When `podman` and `docker` are both on `PATH`, the script prefers `podman`.
 - The script runs on bash 3.2 and BSD userland (macOS). It needs no GNU `getopt`, `perl` or `jq`.
 - The container run command keeps the exact argument order shown above.
+- `update` keeps the ports of the old container (`HTTP_PORT` and `HTTPS_PORT` of its environment), unless `-s`/`-i` or `SECURE_PORT`/`INSECURE_PORT` is given.
+- Hand-over contract: `update` downloads the script from `master` first. When it is a newer version, the old script runs `bash <new file> --prepare-update`, renames the new file over itself and starts it again with the same arguments and `DEV_PROXY_HANDOVER=1`. Therefore every `start-proxy.sh` on `master` must accept `--prepare-update` (prepare, never touch containers, exit with code 0 when ready) and must honor `DEV_PROXY_HANDOVER=1` (`update` skips its own download). A failed prepare prints `Could not prepare version <new>: kept version <own>.` and the update goes on with the old script.
 - The new script works with 1.2.x images that users already have. `DEV_PROXY_IMAGE` selects another image.
 
 ## How old scripts react to a new image
@@ -111,15 +113,15 @@ Integration cases are in `tests/cases/`. `tests/run.sh` runs `start_and_route` o
 | Root CA reuse, 10-year roots, warnings in the log and in the script, no replacement of roots, a failed openssl step keeps the old certificate | `tests/cases/root_ca.sh` |
 | A failed replacement of the shared certificate restores the old key; a failed write of `/vhosts.json` still reloads nginx and fails the notify script | `tests/cases/publish_failures.sh` |
 | New script with a 1.2.12 image and `DEV_PROXY_IMAGE`, no Docker Hub check for a custom image | `tests/cases/new_script_old_image.sh` |
-| Upgrade path: script 1.2.9 runs `update` while `master` serves the new script | `tests/cases/update_path.sh` |
+| Upgrade path: script 1.2.9 runs `update` while `master` serves the new script; a newer `master` script whose `--prepare-update` fails is not installed | `tests/cases/update_path.sh` |
 | `update` without `-s`/`-i` keeps the ports of the old container, and the proxy works on them | `tests/cases/update_keeps_ports.sh` |
 | Headers to apps, status codes and redirects compared with the 1.2.12 image, on the same requests | `tests/diff/run.sh` (requests in `tests/diff/requests.txt`, accepted differences in `tests/diff/accepted.txt`, empty today) |
 | `ROOTCA` rename (a root named `MyCa`: created, served, key not served, checked) | `tests/cases/certs_exposure.sh`, `tests/cases/root_ca.sh` (part 5) |
 | `LABEL version` | Only indirectly: `start_and_route` runs old scripts that read it, and `new_script_old_image.sh` checks the label of a 1.2.12 image. No test reads the label of the new image directly. |
 | Default entrypoint and command | `tests/cases/upstream_basics.sh` (checks that PID 1 runs `forego start -r`) |
-| Option parsing and command dispatch of the new script (bash 3.2 rules), update checks | `tests/unit/test_start_proxy.sh` |
+| Option parsing and command dispatch of the new script (bash 3.2 rules), update checks, port keeping of `update`, `--prepare-update`, hand-over and `DEV_PROXY_HANDOVER` | `tests/unit/test_start_proxy.sh` |
 | Build-time edits to the upstream template fail loudly | `tests/unit/test_edit_template.sh` |
-| Version guard (`ci/check-version.sh`) and tag guard (`ci/check-tags.sh`) | `tests/unit/test_ci_checks.sh` |
+| Version guard (`ci/check-version.sh`), tag guard (`ci/check-tags.sh`), release-branch guard (`ci/check-branch.sh`) and release flags (`ci/tag-flags.sh`) | `tests/unit/test_ci_checks.sh` |
 | The unit test runner itself | `tests/unit/test_run.sh` |
 
 The integration tests replace the engine, `curl` and `ping` with shims (`tests/shims/`), so no test touches the real Docker Hub or `master`.

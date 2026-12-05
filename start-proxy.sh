@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-VERSION=1.3.0-dev.1
+VERSION=1.3.0-dev.2
 NETWORK_NAME=proxy_network
 CONTAINER_NAME=dev-proxy
 CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/dev-proxy

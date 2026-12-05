@@ -124,6 +124,8 @@ After starting the proxy, you can open the [localhost](https://localhost) page i
 | `update`    | Update the script and the proxy container |
 | `uninstall` | Remove the proxy container and network |
 
+`update` keeps the ports of the current proxy, unless you give `-s` or `-i`.
+
 #### Exposed ports:
 The proxy is by default available to local machine on port 80 and 443. You can change this with parameters.
 ```sh
