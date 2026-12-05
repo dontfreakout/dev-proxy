@@ -103,6 +103,7 @@ dp_setup() {
 	_dp_restore_saved_tags # left over from a run that died
 	_dp_remove_test_objects # left over from an interrupted run
 	DP_IMAGE_LABEL=$(_dp_image_label) || fail "image $DP_IMAGE not found: build or pull it first"
+	dp_ensure_image "$DP_APP_IMAGE" # every proxy start runs it (_dp_wait_for_events)
 	if [ -z "${DP_NO_TAGS-}" ]; then
 		DP_SAVED_LATEST_ID=$(_dp_image_id "$DP_LATEST_REF") || fail "cannot read the image $DP_LATEST_REF"
 		DP_SAVED_DEV_ID=$(_dp_image_id "$DP_DEV_REF") || fail "cannot read the image $DP_DEV_REF"
@@ -128,6 +129,14 @@ dp_teardown() {
 	export XDG_CONFIG_HOME=$DP_USER_CONFIG_HOME
 	DP_TMP=
 	DP_TAGGED=
+}
+
+# Pulls <image> when the engine does not have it (a new CI runner has no test
+# images). Calls the real engine, never the sandbox shim, which skips pulls.
+dp_ensure_image() { # <image>
+	"$DP_ENGINE" image inspect "$1" >/dev/null 2>&1 && return 0
+	echo "pulling $1"
+	"$DP_ENGINE" pull "$1" >/dev/null || fail "cannot pull $1"
 }
 
 # Prints the ID of an image, or nothing when the image does not exist.
@@ -379,6 +388,7 @@ dp_start_app() { # <name> <virtual_host> [engine run args...]
 }
 
 dp_start_php() { # <name> <virtual_host>
+	dp_ensure_image "$DP_PHP_IMAGE"
 	"$DP_ENGINE" run -d --name "dp-app-$1" --net "$DP_NETWORK" \
 		-e "VIRTUAL_HOST=$2" -e VIRTUAL_PROTO=fastcgi -e VIRTUAL_PORT=9000 \
 		--security-opt label=disable \

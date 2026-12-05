@@ -18,6 +18,7 @@ _make_root() { # <subject> <days>
 
 # 1. A root made by the old image is reused
 dp_setup
+dp_ensure_image "$DP_REF_IMAGE"
 mkdir -p "$DP_CERTS"
 "$DP_ENGINE" network create "$DP_NETWORK" >/dev/null
 dp_start_image "$DP_REF_IMAGE"
@@ -81,16 +82,24 @@ assert_eq 1 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "missing root: one lin
 assert_contains "$out" "status=missing" "missing root is reported"
 
 # 6. A failed openssl step keeps the old shared certificate
+# With rootful Docker the container's files belong to root and the keys have
+# mode 0600: read and write them in the container, not on the host.
 # shellcheck disable=SC2034 # read by the harness
 DP_ROOTCA=RootCa
 dp_setup
 dp_proxy_up
-crt_sum=$(cksum <"$DP_CERTS/shared.crt")
-key_sum=$(cksum <"$DP_CERTS/shared.key")
-printf 'broken\n' >"$DP_CERTS/RootCa.key" # the root key is not usable now
+crt_sum=$(dp_exec cksum /etc/nginx/certs/shared.crt)
+key_sum=$(dp_exec cksum /etc/nginx/certs/shared.key)
+dp_exec sh -c "printf 'broken\n' >/etc/nginx/certs/RootCa.key" # the root key is not usable now
 status=0
 dp_exec /app/auto-cert.sh >"$DP_TMP/auto-cert.out" 2>&1 || status=$?
 assert_ne 0 "$status" "auto-cert.sh fails when openssl fails"
-assert_eq "$crt_sum" "$(cksum <"$DP_CERTS/shared.crt")" "shared.crt is kept"
-assert_eq "$key_sum" "$(cksum <"$DP_CERTS/shared.key")" "shared.key is kept"
-[ ! -e "$DP_CERTS/shared.crt.tmp" ] && [ ! -e "$DP_CERTS/shared.key.tmp" ] || fail "temporary files remain"
+assert_contains "$(cat "$DP_TMP/auto-cert.out")" "auto-cert.sh: cannot create the shared certificate, the old one is kept" \
+	"auto-cert.sh fails at the shared certificate"
+assert_contains "$(cat "$DP_TMP/auto-cert.out")" "CA private key" "openssl cannot load the root key"
+assert_eq "$crt_sum" "$(dp_exec cksum /etc/nginx/certs/shared.crt)" "shared.crt is kept"
+assert_eq "$key_sum" "$(dp_exec cksum /etc/nginx/certs/shared.key)" "shared.key is kept"
+if dp_exec sh -c 'ls /etc/nginx/certs/*.tmp' >/dev/null 2>&1; then
+	fail "temporary files remain: $(dp_exec sh -c 'ls /etc/nginx/certs/*.tmp' 2>&1)"
+fi
+echo "ok: no temporary files remain"

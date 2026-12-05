@@ -33,6 +33,10 @@ REF=$1
 CANDIDATE=$2
 DIFF_DIR=$DP_REPO/tests/diff
 
+# A new CI runner has no reference image yet. The candidate is a local build.
+dp_ensure_image "$REF"
+"$DP_ENGINE" image inspect "$CANDIDATE" >/dev/null 2>&1 || fail "image $CANDIDATE not found: build it first (make build)"
+
 DP_IMAGE=$REF
 DP_NO_TAGS=1 # the images are started by name: no tag of the user's images changes
 dp_setup

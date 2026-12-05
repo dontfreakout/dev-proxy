@@ -4,6 +4,8 @@
 # root CA check (1.2.x images have no /app/check-root-ca.sh) prints nothing.
 
 dp_setup
+# The script's pull goes to the engine shim, which skips it: pull here.
+dp_ensure_image "$DP_REF_IMAGE"
 export DEV_PROXY_IMAGE=$DP_REF_IMAGE
 out=$(dp_run_script new) || fail "start-proxy.sh failed: $out"
 echo "$out"

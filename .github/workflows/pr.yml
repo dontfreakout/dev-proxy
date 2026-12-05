@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      # The pinned shellcheck image of the Makefile, not the runner's shellcheck.
       - run: make lint
 
   # Runs for pull requests to master and pushes to master only. When release.yml

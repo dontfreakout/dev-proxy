@@ -14,7 +14,7 @@ The pull request workflow (`.github/workflows/pr.yml`) runs on pull requests to 
 ## Run the tests locally
 
 ```sh
-make lint        # shellcheck (uses a container when shellcheck is not installed)
+make lint        # shellcheck 0.11.0 in a container (SHELLCHECK=shellcheck runs a local binary)
 make test-unit   # unit tests, no container engine needed
 make build       # build the test image dev-proxy:test
 make test        # integration tests
@@ -25,6 +25,7 @@ The integration tests start a proxy on the ports 80 and 443 (or 8080 and 8443 fo
 If another proxy already runs on your machine, use high ports and set the engine. For rootless Podman:
 
 ```sh
+make lint ENGINE=podman
 make build ENGINE=podman
 DP_ENGINE=podman DP_HTTP_PORT=18080 DP_HTTPS_PORT=18443 make test
 DP_ENGINE=podman DP_HTTP_PORT=18080 DP_HTTPS_PORT=18443 make diff-test
@@ -32,7 +33,7 @@ DP_ENGINE=podman DP_HTTP_PORT=18080 DP_HTTPS_PORT=18443 make diff-test
 
 Do not run `make test` without the port variables when your own proxy holds those ports.
 `make diff-test` without port variables runs twice, on the default ports and on 18080 and 18443.
-The tests use fully qualified image names and need internet access to pull the test images.
+The tests use fully qualified image names. They pull the test images (`traefik/whoami`, `php:8.4-fpm-alpine` and the reference image `dontfreakout/dev-proxy:1.2.12`) when the engine does not have them, so the first run needs internet access.
 The test setup temporarily re-tags your local `docker.io/dontfreakout/dev-proxy:latest` and `ghcr.io/dontfreakout/dev-proxy:dev` to the test image, and restores them at the end (also after a run that crashed).
 
 ## Versions

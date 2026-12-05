@@ -1,7 +1,12 @@
 # Developer tasks. ENGINE is the container engine (docker or podman).
 ENGINE ?= docker
 DIFF_REF := docker.io/dontfreakout/dev-proxy:1.2.12
-SHELLCHECK_IMAGE ?= docker.io/koalaman/shellcheck:stable
+# One shellcheck version for CI and local runs: newer versions report new
+# warnings. "make lint" runs it from this image with ENGINE.
+SHELLCHECK_IMAGE := docker.io/koalaman/shellcheck:v0.11.0
+# Without a container engine: make lint SHELLCHECK=shellcheck (a local binary;
+# other versions may report other warnings).
+SHELLCHECK ?=
 LINT_FILES := start-proxy.sh $(wildcard src/*.sh src/build/*.sh ci/*.sh) $(shell find tests -name '*.sh' -not -path 'tests/fixtures/*' | sort)
 
 .DEFAULT_GOAL := help
@@ -13,12 +18,12 @@ help: ## Show this help
 build: ## Build the test image dev-proxy:test
 	$(ENGINE) build -t dev-proxy:test .
 
-lint: ## Run shellcheck on the shell scripts
-	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck $(LINT_FILES); \
-	else \
-		$(ENGINE) run --rm -v "$$PWD:/mnt:ro,Z" -w /mnt $(SHELLCHECK_IMAGE) $(LINT_FILES); \
-	fi
+lint: ## Run shellcheck 0.11.0 in a container of ENGINE (SHELLCHECK=<binary>: a local one)
+ifeq ($(SHELLCHECK),)
+	$(ENGINE) run --rm -v "$(CURDIR):/mnt:ro,Z" -w /mnt $(SHELLCHECK_IMAGE) $(LINT_FILES)
+else
+	$(SHELLCHECK) $(LINT_FILES)
+endif
 
 test-unit: ## Run the unit tests (no engine needed)
 	/bin/bash tests/unit/run.sh
