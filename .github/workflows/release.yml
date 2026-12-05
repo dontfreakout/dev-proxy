@@ -17,6 +17,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
       - run: ci/check-version.sh --tag "$GITHUB_REF_NAME"
+      # The bootstrap has the four checksum lines in the fixed order.
+      - run: ci/check-version.sh --bootstrap
+      # The release notes come from this CHANGELOG section: it must exist.
+      - run: ci/changelog-notes.sh "${GITHUB_REF_NAME#v}" > /dev/null
       # latest: this is the highest stable version. dev: this is the highest version of all tags.
       - id: flags
         run: |
@@ -36,12 +40,66 @@ jobs:
     needs: guard
     uses: ./.github/workflows/pr.yml
 
-  publish:
+  # Builds the four launcher binaries with the exact toolchain of go.mod, checks
+  # them against the checksums of start-proxy.sh, signs them and writes SHA256SUMS.
+  # The build never sets internal/update.extraKeyHex (a test-only key).
+  binaries:
     needs: [guard, tests]
     runs-on: ubuntu-24.04
-    permissions: { contents: read, packages: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The same command as "make release-checksums" uses on the maintainer's host.
+      - run: make release-binaries
+      - run: ci/check-checksums.sh start-proxy.sh build/release
+      - name: Sign the binaries and write SHA256SUMS
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          GOTOOLCHAIN: auto
+        run: |
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "The secret RELEASE_SIGNING_KEY is empty or not set: cannot sign the release" >&2
+            exit 1
+          fi
+          mkdir dist
+          cp build/release/dev-proxy-linux-amd64 build/release/dev-proxy-linux-arm64 \
+            build/release/dev-proxy-darwin-amd64 build/release/dev-proxy-darwin-arm64 dist/
+          go run ./tools/sign -key-env RELEASE_SIGNING_KEY \
+            dist/dev-proxy-linux-amd64 dist/dev-proxy-linux-arm64 \
+            dist/dev-proxy-darwin-amd64 dist/dev-proxy-darwin-arm64
+          (cd dist && sha256sum dev-proxy-linux-amd64 dev-proxy-linux-arm64 dev-proxy-darwin-amd64 dev-proxy-darwin-arm64 > SHA256SUMS)
+          ls -l dist
+      # The launchers of this version accept only signatures by the public keys of
+      # internal/update/keys.go of this commit (update.PublicKeys, never the test-only
+      # key). A wrong secret or a key rotation mistake fails here,
+      # before anything is published.
+      - name: Check the signatures with the release keys of keys.go
+        env:
+          GOTOOLCHAIN: auto
+        run: |
+          go run ./tools/sign -verify \
+            dist/dev-proxy-linux-amd64 dist/dev-proxy-linux-arm64 \
+            dist/dev-proxy-darwin-amd64 dist/dev-proxy-darwin-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: dist/
+          if-no-files-found: error
+
+  # Publishes the images and then the GitHub release. The maintainer moves master
+  # only after this job (see CONTRIBUTING.md).
+  publish:
+    needs: [guard, tests, binaries]
+    runs-on: ubuntu-24.04
+    permissions: { contents: write, packages: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: dist/
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -87,3 +145,21 @@ jobs:
             ${{ steps.meta-ghcr.outputs.tags }}
             ${{ steps.meta-hub.outputs.tags }}
           labels: ${{ steps.meta-ghcr.outputs.labels }}
+      # The images are pushed. Now the GitHub release: a tag with "-" is a pre-release.
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          ci/changelog-notes.sh "$version" > release-notes.md
+          prerelease=
+          case "$version" in *-*) prerelease=--prerelease ;; esac
+          # $prerelease is empty or one flag.
+          # shellcheck disable=SC2086
+          gh release create "$GITHUB_REF_NAME" --verify-tag $prerelease \
+            --title "dev-proxy $version" --notes-file release-notes.md \
+            dist/dev-proxy-linux-amd64 dist/dev-proxy-linux-amd64.sig \
+            dist/dev-proxy-linux-arm64 dist/dev-proxy-linux-arm64.sig \
+            dist/dev-proxy-darwin-amd64 dist/dev-proxy-darwin-amd64.sig \
+            dist/dev-proxy-darwin-arm64 dist/dev-proxy-darwin-arm64.sig \
+            dist/SHA256SUMS start-proxy.sh

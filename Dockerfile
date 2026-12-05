@@ -1,5 +1,5 @@
 FROM nginxproxy/nginx-proxy:1.11.8@sha256:6beb526d2ade3ade6581a7e0718369bb875a92379c182bf87d3556e7d268f39b
-LABEL version="1.3.0-dev.2"
+LABEL version="1.4.0-dev.1"
 
 # Keeps the 1.2.x behavior and silences the upstream startup warning
 ENV TRUST_DOWNSTREAM_PROXY=true
