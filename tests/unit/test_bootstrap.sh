@@ -12,6 +12,7 @@
 #   STUB_UNAME_S, STUB_UNAME_M   output of uname -s and uname -m
 #   STUB_CURL_FAIL               curl exits 22
 #   STUB_VERSION_OUT             the --version output of the fake binary
+#   RUN_LOG (set by _bs_setup)   every call of the fake binary, also --version
 #   STUB_BIN_STATUS              exit code of the fake binary for other arguments
 # shellcheck disable=SC2329 # tests replace functions of the script
 
@@ -42,6 +43,7 @@ _bs_setup() { # [0: no sha256sum, only shasum]
 	fi
 	cat >"$UNIT_TMP/release/fake" <<'FAKE'
 #!/bin/sh
+echo "run:$*" >>"$RUN_LOG"
 case "$1" in
 --version)
 	echo "${STUB_VERSION_OUT:-dev-proxy version @VERSION@}"
@@ -90,9 +92,10 @@ STUB
 	chmod +x "$UNIT_TMP/bin/uname" "$UNIT_TMP/bin/curl"
 
 	PATH=$UNIT_TMP/bin
-	export CURL_LOG=$UNIT_TMP/curl.log BIN_LOG=$UNIT_TMP/bin.log RELEASE_DIR=$UNIT_TMP/release
+	export CURL_LOG=$UNIT_TMP/curl.log BIN_LOG=$UNIT_TMP/bin.log RUN_LOG=$UNIT_TMP/run.log RELEASE_DIR=$UNIT_TMP/release
 	: >"$CURL_LOG"
 	: >"$BIN_LOG"
+	: >"$RUN_LOG"
 	export HOME=$UNIT_TMP/home XDG_DATA_HOME=$UNIT_TMP/data
 	unset DEV_PROXY_TEST_RELEASE_URL STUB_CURL_FAIL STUB_VERSION_OUT STUB_BIN_STATUS STUB_UNAME_S STUB_UNAME_M
 	BS_CACHE=$XDG_DATA_HOME/dev-proxy/bin
@@ -194,7 +197,7 @@ test_bootstrap_checksum_mismatch_removes_temp_and_fails() {
 	assert_contains "$out" "checksum" "message names the step"
 	assert_contains "$out" "dev-proxy-linux-amd64" "message names the asset URL"
 	assert_eq 0 "$(_bs_count "$BS_CACHE")" "cache folder is empty"
-	assert_eq "" "$(cat "$BIN_LOG")" "binary never ran"
+	assert_eq "" "$(cat "$RUN_LOG")" "the unverified binary never ran (not even --version)"
 }
 
 test_bootstrap_download_error_fails() {
@@ -355,4 +358,5 @@ test_bootstrap_shasum_fallback_detects_mismatch() {
 	_bs_run
 	assert_eq 1 "$status" "exit code"
 	assert_contains "$out" "checksum" "message"
+	assert_eq "" "$(cat "$RUN_LOG")" "the unverified binary never ran (not even --version)"
 }

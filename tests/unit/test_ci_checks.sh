@@ -482,3 +482,81 @@ test_version_bootstrap_file_option() {
 	"$CHECK_VERSION" --root "$T" --bootstrap --file launcher/bootstrap.sh >/dev/null
 	assert_eq 0 $? "exit code with --file"
 }
+
+WRITE_SUMS=$DP_REPO/ci/write-checksums.sh
+_H1=1111111111111111111111111111111111111111111111111111111111111111
+_H2=2222222222222222222222222222222222222222222222222222222222222222
+_H3=3333333333333333333333333333333333333333333333333333333333333333
+_H4=4444444444444444444444444444444444444444444444444444444444444444
+
+# Writes $UNIT_TMP/sums with four sums; the fourth is $1.
+_mk_sums() { # <fourth sum>
+	printf 'linux_amd64 %s\nlinux_arm64 %s\ndarwin_amd64 %s\ndarwin_arm64 %s\n' "$_H1" "$_H2" "$_H3" "$1" >"$UNIT_TMP/sums"
+}
+
+test_write_checksums_changes_only_the_four_lines() {
+	local T
+	_mk_bootstrap 1.3.0 "$_GOOD_SUMS"
+	_mk_sums "$_H4"
+	"$WRITE_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/sums"
+	assert_eq "#!/usr/bin/env bash
+VERSION=1.3.0
+SHA256_linux_amd64=$_H1
+SHA256_linux_arm64=$_H2
+SHA256_darwin_amd64=$_H3
+SHA256_darwin_arm64=$_H4
+echo ok" "$(cat "$T/start-proxy.sh")" "file"
+	"$CHECK_VERSION" --root "$T" --bootstrap >/dev/null
+	assert_eq 0 $? "result is a valid bootstrap"
+}
+
+test_write_checksums_rejects_the_bash_script() {
+	local T status=0
+	_mk_root 1.3.0 1.3.0
+	printf '#!/usr/bin/env bash\nVERSION=1.3.0\nNETWORK_NAME=a\nCONTAINER_NAME=b\nCONFIG_DIR=c\nUSER_ID=d\nrest\n' >"$T/start-proxy.sh"
+	cp "$T/start-proxy.sh" "$UNIT_TMP/before"
+	_mk_sums "$_H4"
+	"$WRITE_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/sums" >/dev/null 2>&1 || status=$?
+	assert_eq 1 "$status" "exit code"
+	cmp "$UNIT_TMP/before" "$T/start-proxy.sh"
+	assert_eq 0 $? "file is unchanged"
+}
+
+test_write_checksums_rejects_a_line_between_and_a_short_file() {
+	local T status=0
+	_mk_root 1.3.0 1.3.0
+	_mk_sums "$_H4"
+	printf '#!/usr/bin/env bash\nVERSION=1.3.0\nX=1\n%s\n' "$_GOOD_SUMS" >"$T/start-proxy.sh"
+	cp "$T/start-proxy.sh" "$UNIT_TMP/before"
+	"$WRITE_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/sums" >/dev/null 2>&1 || status=$?
+	assert_eq 1 "$status" "exit code with a line between"
+	cmp "$UNIT_TMP/before" "$T/start-proxy.sh"
+	assert_eq 0 $? "file is unchanged"
+	status=0
+	printf '#!/usr/bin/env bash\nVERSION=1.3.0\nSHA256_linux_amd64=%s\n' "$_ZERO" >"$T/start-proxy.sh"
+	"$WRITE_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/sums" >/dev/null 2>&1 || status=$?
+	assert_eq 1 "$status" "exit code with a short file"
+}
+
+test_write_checksums_rejects_bad_sums() {
+	local T status bad
+	_mk_bootstrap 1.3.0 "$_GOOD_SUMS"
+	cp "$T/start-proxy.sh" "$UNIT_TMP/before"
+	for bad in "" "${_H4}0" "${_H4%4}" "${_H4%44}AB" "${_H4%44}zz"; do
+		status=0
+		_mk_sums "$bad"
+		"$WRITE_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/sums" >/dev/null 2>&1 || status=$?
+		assert_eq 1 "$status" "exit code for the sum: $bad"
+		cmp "$UNIT_TMP/before" "$T/start-proxy.sh"
+		assert_eq 0 $? "file is unchanged"
+	done
+}
+
+test_write_checksums_rejects_missing_version() {
+	local T status=0
+	_mk_root 1.3.0 1.3.0
+	printf '#!/usr/bin/env bash\necho hi\n' >"$T/start-proxy.sh"
+	_mk_sums "$_H4"
+	"$WRITE_SUMS" "$T/start-proxy.sh" "$UNIT_TMP/sums" >/dev/null 2>&1 || status=$?
+	assert_eq 1 "$status" "exit code"
+}

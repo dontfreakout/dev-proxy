@@ -18,6 +18,8 @@ export GOTOOLCHAIN ?= auto
 # VERSION=, parsed like ci/check-version.sh does.
 BOOTSTRAP ?= start-proxy.sh
 VERSION = $(shell grep -m 1 "VERSION=" $(BOOTSTRAP) | cut -d = -f 2 | tr -d '"')
+# The exact toolchain of go.mod: a newer local Go would build other bytes.
+RELEASE_TOOLCHAIN = $(shell awk '$$1=="toolchain"{print $$2}' go.mod)
 RELEASE_LDFLAGS = -s -w -X github.com/dontfreakout/dev-proxy/internal/buildinfo.Version=$(VERSION)
 
 help: ## Show this help
@@ -37,20 +39,21 @@ launcher: ## Build the Go launcher build/dev-proxy for this host
 	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/dontfreakout/dev-proxy/internal/buildinfo.Version=$(VERSION)" -o build/dev-proxy ./cmd/dev-proxy
 
 release-checksums: ## Build the four release binaries in build/release and write their SHA-256 into BOOTSTRAP (default start-proxy.sh)
-	@set -e; mkdir -p build/release; \
+	@set -e; \
+	toolchain="$(RELEASE_TOOLCHAIN)"; \
+	[ -n "$$toolchain" ] || { echo "release-checksums: no toolchain line in go.mod" >&2; exit 1; }; \
+	[ -n "$(VERSION)" ] || { echo "release-checksums: no version in $(BOOTSTRAP)" >&2; exit 1; }; \
+	mkdir -p build/release; \
 	for p in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do \
 		os=$${p%_*}; arch=$${p#*_}; \
-		echo "build $$os/$$arch"; \
-		GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(RELEASE_LDFLAGS)" -o build/release/dev-proxy-$$os-$$arch ./cmd/dev-proxy; \
+		echo "build $$os/$$arch with $$toolchain"; \
+		GOTOOLCHAIN=$$toolchain GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(RELEASE_LDFLAGS)" -o build/release/dev-proxy-$$os-$$arch ./cmd/dev-proxy; \
 	done; \
 	sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$$1"; else shasum -a 256 "$$1"; fi | cut -d ' ' -f 1; }; \
-	awk -v a="$$(sum build/release/dev-proxy-linux-amd64)" -v b="$$(sum build/release/dev-proxy-linux-arm64)" \
-		-v c="$$(sum build/release/dev-proxy-darwin-amd64)" -v d="$$(sum build/release/dev-proxy-darwin-arm64)" \
-		'BEGIN { split("linux_amd64 linux_arm64 darwin_amd64 darwin_arm64", k, " "); v[1] = a; v[2] = b; v[3] = c; v[4] = d } \
-		 !seen && /VERSION=/ { seen = 1; at = NR; print; next } \
-		 seen && NR > at && NR <= at + 4 { print "SHA256_" k[NR - at] "=" v[NR - at]; next } \
-		 { print }' $(BOOTSTRAP) >build/release/bootstrap.new; \
-	cat build/release/bootstrap.new >$(BOOTSTRAP); \
+	for p in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do \
+		echo "$$p $$(sum build/release/dev-proxy-$${p%_*}-$${p#*_})"; \
+	done >build/release/sums.txt; \
+	ci/write-checksums.sh $(BOOTSTRAP) build/release/sums.txt; \
 	echo "updated $(BOOTSTRAP)"
 
 test-go: ## Run the Go unit tests
