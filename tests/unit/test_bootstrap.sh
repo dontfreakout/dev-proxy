@@ -13,11 +13,14 @@
 #   STUB_CURL_FAIL               curl exits 22
 #   STUB_CURL_KILL               curl sends this signal (INT, TERM, HUP) to the bootstrap
 #   STUB_VERSION_OUT             the --version output of the fake binary
+#   STUB_VERSION_ERR             --version prints this line and one more to stderr, exits 126
 #   RUN_LOG (set by _bs_setup)   every call of the fake binary, also --version
 #   STUB_BIN_STATUS              exit code of the fake binary for other arguments
 # shellcheck disable=SC2329 # tests replace functions of the script
 
 BOOTSTRAP_UNDER_TEST=$DP_REPO/start-proxy.sh
+BS_OLD_URL=https://raw.githubusercontent.com/dontfreakout/dev-proxy/v1.3.0/start-proxy.sh
+RELEASE_URL_DEFAULT=https://github.com/dontfreakout/dev-proxy/releases/download
 # Not linked: sha256sum in the shasum test, perl, readlink.
 BS_TOOLS="cat chmod cp cut dirname grep id mkdir mktemp mv rm sed tr"
 
@@ -47,6 +50,11 @@ _bs_setup() { # [0: no sha256sum, only shasum]
 echo "run:$*" >>"$RUN_LOG"
 case "$1" in
 --version)
+	if [ -n "${STUB_VERSION_ERR-}" ]; then
+		echo "$STUB_VERSION_ERR" >&2
+		echo "second error line" >&2
+		exit 126
+	fi
 	echo "${STUB_VERSION_OUT:-dev-proxy version @VERSION@}"
 	exit 0
 	;;
@@ -99,7 +107,7 @@ STUB
 	: >"$BIN_LOG"
 	: >"$RUN_LOG"
 	export HOME=$UNIT_TMP/home XDG_DATA_HOME=$UNIT_TMP/data
-	unset DEV_PROXY_TEST_RELEASE_URL STUB_CURL_KILL STUB_CURL_FAIL STUB_VERSION_OUT STUB_BIN_STATUS STUB_UNAME_S STUB_UNAME_M
+	unset DEV_PROXY_TEST_RELEASE_URL STUB_CURL_KILL STUB_CURL_FAIL STUB_VERSION_OUT STUB_VERSION_ERR STUB_BIN_STATUS STUB_UNAME_S STUB_UNAME_M
 	BS_CACHE=$XDG_DATA_HOME/dev-proxy/bin
 	BS_BIN=$BS_CACHE/dev-proxy-$BS_VERSION-linux-amd64
 }
@@ -171,6 +179,7 @@ test_bootstrap_platform_mapping() {
 	assert_eq 1 "$status" "FreeBSD fails"
 	assert_contains "$out" "Linux" "message names Linux"
 	assert_contains "$out" "macOS" "message names macOS"
+	assert_contains "$out" "$BS_OLD_URL" "message names the bash 1.3.0 URL"
 	assert_eq 1 "$(printf '%s\n' "$out" | grep -c .)" "one line"
 	status=0
 	out=$(_bs_platform Linux riscv64 2>&1) || status=$?
@@ -198,6 +207,7 @@ test_bootstrap_checksum_mismatch_removes_temp_and_fails() {
 	assert_eq 1 "$status" "exit code"
 	assert_contains "$out" "checksum" "message names the step"
 	assert_contains "$out" "dev-proxy-linux-amd64" "message names the asset URL"
+	_bs_assert_manual_line
 	assert_eq 0 "$(_bs_count "$BS_CACHE")" "cache folder is empty"
 	assert_eq "" "$(cat "$RUN_LOG")" "the unverified binary never ran (not even --version)"
 }
@@ -210,6 +220,7 @@ test_bootstrap_download_error_fails() {
 	assert_eq 1 "$status" "exit code"
 	assert_contains "$out" "download" "message names the step"
 	assert_contains "$out" "/v$BS_VERSION/dev-proxy-linux-amd64" "message names the asset URL"
+	_bs_assert_manual_line
 	assert_eq 0 "$(_bs_count "$BS_CACHE")" "cache folder is empty"
 }
 
@@ -219,11 +230,43 @@ test_bootstrap_test_run_failure_names_min_os_and_old_url() {
 	export STUB_VERSION_OUT="something else"
 	_bs_run
 	assert_eq 1 "$status" "exit code"
-	assert_contains "$out" "macOS 13" "minimum macOS"
+	assert_contains "$out" "may need macOS 13" "minimum macOS, not a sure cause"
 	assert_contains "$out" "kernel 3.2" "minimum Linux kernel"
-	assert_contains "$out" "https://raw.githubusercontent.com/dontfreakout/dev-proxy/v1.3.0/start-proxy.sh" "bash 1.3.0 URL"
+	assert_contains "$out" "$BS_OLD_URL" "bash 1.3.0 URL"
 	assert_contains "$out" "/v$BS_VERSION/dev-proxy-linux-amd64" "asset URL"
+	assert_contains "$out" "something else" "the output of the failed run"
+	assert_eq 1 "$(_bs_error_lines | grep -c .)" "one line: $out"
 	assert_eq 0 "$(_bs_count "$BS_CACHE")" "cache folder is empty"
+}
+
+# A binary that cannot run (for example "Permission denied" on a noexec home):
+# the first stderr line of the test run comes before the hint.
+test_bootstrap_test_run_failure_prints_first_error_line() {
+	local status out
+	_bs_setup
+	export STUB_VERSION_ERR="stub: Permission denied"
+	_bs_run
+	assert_eq 1 "$status" "exit code"
+	assert_eq 1 "$(_bs_error_lines | grep -c .)" "one line: $out"
+	assert_contains "$out" "test run failed for $RELEASE_URL_DEFAULT/v$BS_VERSION/dev-proxy-linux-amd64: stub: Permission denied. It may need macOS 13" "the error line, then the hint"
+	assert_not_contains "$out" "second error line" "only the first error line"
+	assert_eq 0 "$(_bs_count "$BS_CACHE")" "cache folder is empty"
+}
+
+# A file that is no program for this system: the shell's own message.
+test_bootstrap_test_run_failure_of_a_foreign_binary() {
+	local status out sum
+	_bs_setup
+	printf 'not\000a\000program\n' >"$UNIT_TMP/release/dev-proxy-linux-amd64"
+	sum=$("$BS_SHA256SUM" "$UNIT_TMP/release/dev-proxy-linux-amd64" | cut -d ' ' -f 1)
+	sed -i.bak -e "s/^\(SHA256_linux_amd64\)=.*/\1=$sum/" "$BS_SCRIPT"
+	# The shell message in English.
+	export LC_ALL=C
+	_bs_run
+	assert_eq 1 "$status" "exit code"
+	assert_eq 1 "$(_bs_error_lines | grep -c .)" "one line: $out"
+	assert_contains "$out" "cannot execute binary file" "the shell message"
+	assert_contains "$out" "may need macOS 13" "the hint"
 }
 
 test_bootstrap_cached_binary_runs_without_download() {
@@ -267,6 +310,44 @@ test_bootstrap_stdin_has_empty_script() {
 	assert_eq 0 "$status" "exit code: $out"
 	assert_eq "script:
 arg:list" "$(cat "$BIN_LOG")" "empty script path"
+}
+
+# "bash dev-proxy list": bash finds the script through PATH, from another
+# folder. $0 is then "dev-proxy", but the binary must run and get the full path.
+test_bootstrap_path_lookup_runs_with_full_script_path() {
+	local status=0 out
+	_bs_setup
+	_bs_cache
+	mkdir -p "$UNIT_TMP/pathbin" "$UNIT_TMP/elsewhere"
+	cp "$BS_SCRIPT" "$UNIT_TMP/pathbin/dev-proxy"
+	out=$(cd "$UNIT_TMP/elsewhere" && PATH=$UNIT_TMP/pathbin:$PATH "$BASH" dev-proxy list 2>&1) || status=$?
+	assert_eq 0 "$status" "exit code: $out"
+	assert_eq "script:$UNIT_TMP/pathbin/dev-proxy
+arg:list" "$(cat "$BIN_LOG")" "the binary ran with the full script path"
+}
+
+# "sh start-proxy.sh" on macOS is bash 3.2 in POSIX mode.
+test_bootstrap_posix_mode_runs_cached_binary() {
+	local status=0 out
+	_bs_setup
+	_bs_cache
+	out=$("$BASH" --posix "$BS_SCRIPT" -s 8443 list 2>&1) || status=$?
+	assert_eq 0 "$status" "exit code: $out"
+	assert_eq "script:$BS_SCRIPT
+arg:-s
+arg:8443
+arg:list" "$(cat "$BIN_LOG")" "script path and arguments"
+}
+
+test_bootstrap_posix_mode_prepare_update() {
+	local status=0 out
+	_bs_setup
+	out=$("$BASH" --posix "$BS_SCRIPT" --prepare-update update 2>&1) || status=$?
+	assert_eq 0 "$status" "exit code: $out"
+	[ -x "$BS_BIN" ] || fail "binary is not cached"
+	assert_eq "script:unset
+arg:--prepare-update
+arg:update" "$(cat "$BIN_LOG")" "the binary got --prepare-update"
 }
 
 test_bootstrap_prepare_update_exits_zero_when_ready() {
@@ -403,33 +484,45 @@ test_bootstrap_no_signal_trap_after_download() {
 	assert_not_contains "$traps" "HUP" "no HUP trap"
 }
 
-_bs_assert_one_error_line() { # <tool> <step text>
+# The second line of a download failure: the manual steps.
+_bs_assert_manual_line() {
+	local manual
+	manual=$(_bs_error_lines | sed -n 2p)
+	assert_contains "$manual" "by hand" "manual line: $out"
+	assert_contains "$manual" "/v$BS_VERSION/dev-proxy-linux-amd64" "manual line names the asset URL"
+	assert_contains "$manual" "$BS_BIN" "manual line names the cache file"
+	assert_contains "$manual" "chmod +x" "manual line names chmod"
+	assert_contains "$manual" "$BS_OLD_URL" "manual line names the bash 1.3.0 URL"
+}
+
+_bs_assert_step_and_manual_lines() { # <tool> <step text>
 	local tool=$1
 	_bs_setup
 	_bs_break "$tool"
 	_bs_run
 	assert_eq 1 "$status" "$tool: exit code"
-	assert_eq 1 "$(_bs_error_lines | grep -c .)" "$tool: one error line: $out"
-	assert_contains "$out" "/v$BS_VERSION/dev-proxy-linux-amd64" "$tool: names the asset URL"
-	assert_contains "$out" "$2" "$tool: names the step"
+	assert_eq 2 "$(_bs_error_lines | grep -c .)" "$tool: the step line and the manual line: $out"
+	assert_contains "$(_bs_error_lines | sed -n 1p)" "/v$BS_VERSION/dev-proxy-linux-amd64" "$tool: names the asset URL"
+	assert_contains "$(_bs_error_lines | sed -n 1p)" "$2" "$tool: names the step"
+	_bs_assert_manual_line
 	assert_not_contains "$out" "stub-$tool-error" "$tool: the tool message is hidden"
 	assert_eq 0 "$(_bs_count "$BS_CACHE")" "$tool: no temp file left"
 }
 
-test_bootstrap_mkdir_failure_is_one_line() {
-	_bs_assert_one_error_line mkdir "cannot create the folder"
+test_bootstrap_mkdir_failure_names_step_and_manual_steps() {
+	_bs_assert_step_and_manual_lines mkdir "cannot create the folder"
 }
 
-test_bootstrap_mktemp_failure_is_one_line() {
-	_bs_assert_one_error_line mktemp "cannot write to the folder"
+test_bootstrap_mktemp_failure_names_step_and_manual_steps() {
+	_bs_assert_step_and_manual_lines mktemp "cannot write to the folder"
 }
 
-test_bootstrap_chmod_failure_is_one_line() {
-	_bs_assert_one_error_line chmod "cannot make the binary executable"
+test_bootstrap_chmod_failure_names_step_and_manual_steps() {
+	_bs_assert_step_and_manual_lines chmod "cannot make the binary executable"
 }
 
-test_bootstrap_mv_failure_is_one_line() {
-	_bs_assert_one_error_line mv "cannot move the binary"
+test_bootstrap_mv_failure_names_step_and_manual_steps() {
+	_bs_assert_step_and_manual_lines mv "cannot move the binary"
 }
 
 test_bootstrap_prints_download_line_on_first_run_only() {

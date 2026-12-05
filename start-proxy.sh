@@ -44,7 +44,7 @@ _platform() {
 	*) arch= ;;
 	esac
 	if [ -z "$os" ] || [ -z "$arch" ]; then
-		echo "dev-proxy: unsupported platform $(uname -s) $(uname -m). Supported: Linux and macOS on amd64 (x86_64) and arm64 (aarch64)." >&2
+		echo "dev-proxy: unsupported platform $(uname -s) $(uname -m). Supported: Linux and macOS on amd64 (x86_64) and arm64 (aarch64). On another system use the bash version 1.3.0: $OLD_SCRIPT_URL" >&2
 		return 1
 	fi
 	echo "$os $arch"
@@ -74,12 +74,19 @@ _expected_sum() { # <os> <arch>
 }
 
 # True when <file> --version prints "dev-proxy version <VERSION>". Else prints one
-# line and fails.
+# line and fails. The line has the first error line of the run (for example
+# "cannot execute binary file", or "Permission denied" on a noexec folder), else
+# the output of the run.
 _test_run() { # <file>
-	local got
+	local got reason
 	got=$("$1" --version 2>/dev/null) || got=
 	if [ "$got" != "dev-proxy version $VERSION" ]; then
-		echo "dev-proxy: test run failed for $ASSET_URL. It needs macOS 13 or newer, or Linux kernel 3.2 or newer. On an older system use the bash version 1.3.0: $OLD_SCRIPT_URL" >&2
+		# Run it again for its stderr only. No temp file: the folder may be noexec or full.
+		reason=$("$1" --version 2>&1 >/dev/null | sed -n 1p) || reason=
+		if [ -z "$reason" ]; then
+			reason="it printed '$(printf '%s\n' "$got" | sed -n 1p)'"
+		fi
+		echo "dev-proxy: test run failed for $ASSET_URL: $reason. It may need macOS 13 or newer, or Linux kernel 3.2 or newer. On an older system use the bash version 1.3.0: $OLD_SCRIPT_URL" >&2
 		return 1
 	fi
 }
@@ -87,11 +94,13 @@ _test_run() { # <file>
 # The temporary download file. The signal trap and _download_fail remove it.
 TMP_FILE=
 
-# Removes the temporary file, clears the signal trap, prints one line and exits 1.
+# Removes the temporary file, clears the signal trap, prints the failed step and
+# the manual steps (two lines) and exits 1.
 _download_fail() { # <message>
 	rm -f "$TMP_FILE"
 	trap - INT TERM HUP
 	echo "dev-proxy: $1 (asset $ASSET_URL)" >&2
+	echo "dev-proxy: to install it by hand, download $ASSET_URL, check that its SHA-256 is $(_expected_sum "$OS" "$ARCH"), save it as $BIN and make it executable (chmod +x). Or use the bash version 1.3.0: $OLD_SCRIPT_URL" >&2
 	exit 1
 }
 
