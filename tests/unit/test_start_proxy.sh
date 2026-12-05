@@ -545,12 +545,12 @@ test_update_pulls_once_and_replaces_script() {
 	_require_script_path
 	_stub_engine docker
 	_stub_curl
-	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=9.1.0\necho new script'
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=1.2.12\necho new script'
 	_check_socket() { :; }
 	_run main update -c dp-unit-proxy -n dp_unit_net
 	assert_eq 0 "$status" "exit code; output: $out"
-	assert_line "$out" "Script updated to version 9.1.0" "message"
-	assert_eq "VERSION=9.1.0" "$(grep -m1 'VERSION=' "$SCRIPT_PATH")" "script replaced"
+	assert_line "$out" "Script updated to version 1.2.12" "message"
+	assert_eq "VERSION=1.2.12" "$(grep -m1 'VERSION=' "$SCRIPT_PATH")" "script replaced"
 	[ -x "$SCRIPT_PATH" ] || fail "new script is not executable"
 	assert_eq 1 "$(_count_calls "pull ")" "one pull; calls: $(cat "$ENGINE_LOG")"
 	pull=$(_first_call "pull dontfreakout/dev-proxy:latest")
@@ -661,6 +661,158 @@ test_update_script_needs_a_file() {
 	assert_eq 0 "$status" "exit code; output: $out"
 	assert_contains "$out" "Could not update the script" "error message"
 	[ ! -e "$SCRIPT_PATH" ] || fail "a file was created"
+}
+
+############################### Hand-over #####################################
+
+# A new script that records its --prepare-update calls in $UNIT_TMP/prepare
+# and exits with <status> there. Its body uses shell builtins only.
+_handover_body() { # <version> [prepare status]
+	# shellcheck disable=SC2016 # the body expands $1 when it runs
+	printf '#!/usr/bin/env bash\nVERSION=%s\nif [ "${1-}" = --prepare-update ]; then\n\techo prepared >>"%s/prepare"\n\texit %s\nfi\n' \
+		"$1" "$UNIT_TMP" "${2:-0}"
+}
+
+# Common setup of the hand-over tests. _handover records and returns.
+_handover_setup() { # <version> [prepare status]
+	_load
+	_require_script_path
+	_stub_engine docker
+	_stub_curl
+	: >"$UNIT_TMP/prepare"
+	STUB_BODY=$(_handover_body "$@")
+	export STUB_BODY
+	_check_socket() { :; }
+	_handover() { echo "DEV_PROXY_HANDOVER=1 ${MAIN_ARGS[*]}" >"$UNIT_TMP/handover"; }
+}
+
+test_prepare_update_option_exits_zero() {
+	local out status
+	_load
+	_stub_engine docker
+	_run main --prepare-update
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "" "$out" "no output"
+	assert_eq "" "$(cat "$ENGINE_LOG")" "no engine call"
+}
+
+test_prepare_update_not_in_usage() {
+	_load
+	assert_not_contains "$(_usage)" "prepare-update" "usage"
+}
+
+test_is_newer_version() {
+	_load
+	_is_newer_version 1.3.0 1.3.0-dev.2 || fail "1.3.0 is newer than 1.3.0-dev.2"
+	_is_newer_version 1.3.1 1.3.0 || fail "1.3.1 is newer than 1.3.0"
+	! _is_newer_version 1.3.0 1.3.0 || fail "1.3.0 is not newer than 1.3.0"
+	! _is_newer_version 1.2.12 1.3.0-dev.2 || fail "1.2.12 is not newer than 1.3.0-dev.2"
+	_is_newer_version 1.4.0 1.3.0-dev.2 || fail "1.4.0 is newer than 1.3.0-dev.2"
+}
+
+test_update_hands_over_to_newer_version() {
+	local out status log
+	_handover_setup 9.1.0
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "VERSION=9.1.0" "$(grep -m1 'VERSION=' "$SCRIPT_PATH")" "script replaced"
+	assert_eq 1 "$(awk 'END { print NR }' "$UNIT_TMP/prepare")" "one prepare call"
+	assert_eq "DEV_PROXY_HANDOVER=1 update -c dp-unit-proxy -n dp_unit_net" "$(cat "$UNIT_TMP/handover")" "hand-over"
+	assert_line "$out" "Script updated to version 9.1.0" "message"
+	log=$(cat "$ENGINE_LOG")
+	assert_not_contains "$log" "stop" "no stop"
+	assert_not_contains "$log" "rm" "no rm"
+	assert_not_contains "$log" "pull" "no pull"
+	assert_not_contains "$log" "run" "no run"
+}
+
+test_update_handover_keeps_argument_forms() {
+	local out status
+	_handover_setup 9.1.0
+	_run main --secure=8443 -c dp-unit-proxy update -n dp_unit_net -i8080
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "DEV_PROXY_HANDOVER=1 --secure=8443 -c dp-unit-proxy update -n dp_unit_net -i8080" "$(cat "$UNIT_TMP/handover")" "arguments"
+}
+
+# The real exec replaces only the _run subshell. The body uses builtins only
+# (the PATH holds no other tools).
+test_update_handover_real_exec() {
+	local out status
+	_load
+	_require_script_path
+	_stub_engine docker
+	_stub_curl
+	export STUB_BODY=$'#!/usr/bin/env bash\nVERSION=9.1.0\n[ "${1-}" = --prepare-update ] && exit 0\necho "new: $DEV_PROXY_HANDOVER $*"'
+	_check_socket() { :; }
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_line "$out" "new: 1 update -c dp-unit-proxy -n dp_unit_net" "new script ran"
+}
+
+test_update_failed_prepare_keeps_script() {
+	local out status before
+	_handover_setup 9.1.0 1
+	before=$(cat "$SCRIPT_PATH")
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "$before" "$(cat "$SCRIPT_PATH")" "old script kept"
+	assert_eq "start-proxy.sh" "$(_files_in "$UNIT_TMP/self")" "no temporary file"
+	assert_contains "$out" "Could not prepare version 9.1.0: kept version $VERSION." "message"
+	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
+	assert_eq 1 "$(_count_calls "pull ")" "one pull; calls: $(cat "$ENGINE_LOG")"
+	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
+}
+
+test_update_older_version_no_handover() {
+	local out status
+	_handover_setup 1.2.12
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_eq "VERSION=1.2.12" "$(grep -m1 'VERSION=' "$SCRIPT_PATH")" "script replaced"
+	assert_eq 0 "$(awk 'END { print NR }' "$UNIT_TMP/prepare")" "no prepare call"
+	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
+	assert_eq 1 "$(_count_calls "pull ")" "one pull; calls: $(cat "$ENGINE_LOG")"
+	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
+}
+
+test_update_with_handover_env_skips_download() {
+	local out status
+	_handover_setup 9.1.0
+	export DEV_PROXY_HANDOVER=1
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	unset DEV_PROXY_HANDOVER
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_not_contains "$(cat "$CURL_LOG")" "$SCRIPT_URL" "master not asked"
+	assert_eq 1 "$(_count_calls "pull ")" "one pull; calls: $(cat "$ENGINE_LOG")"
+	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
+}
+
+test_update_from_stdin_no_handover() {
+	local out status
+	_handover_setup 9.1.0
+	SCRIPT_PATH=$UNIT_TMP/self/bash
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$out" "Could not update the script" "message"
+	assert_not_contains "$(cat "$CURL_LOG")" "$SCRIPT_URL" "master not asked"
+	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
+	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
+}
+
+test_update_unwritable_dir_no_handover() {
+	local out status T=$UNIT_TMP/ro
+	_handover_setup 9.1.0
+	mkdir "$T"
+	cp "$SCRIPT_PATH" "$T/start-proxy.sh"
+	SCRIPT_PATH=$T/start-proxy.sh
+	chmod 555 "$T"
+	_run main update -c dp-unit-proxy -n dp_unit_net
+	chmod 755 "$T"
+	assert_eq 0 "$status" "exit code; output: $out"
+	assert_contains "$out" "Cannot write to the directory $T." "message"
+	assert_contains "$out" "Could not update the script: kept version" "message"
+	[ ! -e "$UNIT_TMP/handover" ] || fail "handed over"
+	assert_eq 1 "$(_count_calls "run -d ")" "proxy started"
 }
 
 test_start_starts_stopped_container() {

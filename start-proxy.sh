@@ -107,20 +107,27 @@ _newest_stable_tag() {
 	}
 }
 
+# True when the plain X.Y.Z version <a> is newer than <b>. <b> may be a
+# pre-release: X.Y.Z-dev.N is older than the stable X.Y.Z, but newer than
+# X.Y.(Z-1).
+_is_newer_version() { # <a> <b>
+	local base=${2%%-*}
+	if [ "$(_version_compare "$base")" -lt "$(_version_compare "$1")" ]; then
+		return 0
+	fi
+	[ "$base" != "$2" ] && [ "$(_version_compare "$base")" -eq "$(_version_compare "$1")" ]
+}
+
 # Prints a note when master has a newer script. Silent when the request
 # fails, and then returns 1 (offline).
 _check_script_version() {
-	local body remote base=${VERSION%%-*} older=
+	local body remote
 	body=$(curl -fs --connect-timeout 1 --max-time 3 "$SCRIPT_URL" 2>/dev/null) || return 1
 	remote=$(printf '%s\n' "$body" | _script_version)
-	# X.Y.Z-dev.N is older than the stable X.Y.Z, but newer than X.Y.(Z-1).
 	_is_plain_version "$remote" || return 0
-	if [ "$(_version_compare "$base")" -lt "$(_version_compare "$remote")" ]; then
-		older=1
-	elif [ "$base" != "$VERSION" ] && [ "$(_version_compare "$base")" -eq "$(_version_compare "$remote")" ]; then
-		older=1
+	if _is_newer_version "$remote" "$VERSION"; then
+		echo "Script is out of date. Run '${bold}$0 update${normal}' to update."
 	fi
-	[ -z "$older" ] || echo "Script is out of date. Run '${bold}$0 update${normal}' to update."
 }
 
 # Prints a note when Docker Hub has a newer stable image than the container.
@@ -160,34 +167,79 @@ _fetch_valid_script() { # <url> <file>
 	fi
 }
 
-# Replaces <dest> with a valid script from <url>. The new file is written
-# next to <dest> and renamed over it, so a bash that runs <dest> keeps
-# reading the old file. On failure <dest> stays as it was.
-_download_script() { # <url> <dest>
-	local tmp dir
+# Downloads a valid script from <url> to a new temporary file next to <dest>
+# and sets TMP_SCRIPT to its path. Fails (with a message) and leaves no file
+# on a failure. The file is next to <dest> so that mv is a rename.
+_download_temp() { # <url> <dest>
+	local dir
 	dir=$(dirname "$2")
-	if ! tmp=$(mktemp "$dir/.start-proxy.XXXXXX" 2>/dev/null); then
+	if ! TMP_SCRIPT=$(mktemp "$dir/.start-proxy.XXXXXX" 2>/dev/null); then
+		TMP_SCRIPT=
 		echo "Cannot write to the directory $dir." >&2
 		return 1
 	fi
-	if _fetch_valid_script "$1" "$tmp" && chmod +rx "$tmp" && mv -f "$tmp" "$2"; then
+	if ! _fetch_valid_script "$1" "$TMP_SCRIPT"; then
+		rm -f "$TMP_SCRIPT"
+		return 1
+	fi
+}
+
+# Replaces <dest> with a valid script from <url>. The new file is renamed
+# over <dest>, so a bash that runs <dest> keeps reading the old file. On
+# failure <dest> stays as it was.
+_download_script() { # <url> <dest>
+	_download_temp "$1" "$2" || return 1
+	if chmod +rx "$TMP_SCRIPT" && mv -f "$TMP_SCRIPT" "$2"; then
 		return 0
 	fi
-	rm -f "$tmp"
+	rm -f "$TMP_SCRIPT"
 	return 1
 }
 
-# A failed download keeps the old script; "update" then goes on.
+# Replaces this script by master's. A newer version first prepares itself
+# ("--prepare-update" must exit 0) and then takes over (_handover). In a
+# hand-over run (DEV_PROXY_HANDOVER) the script was just downloaded: no
+# second download. Any failure keeps the old script; "update" goes on.
 _update_script() {
+	local new
+	[ -z "${DEV_PROXY_HANDOVER-}" ] || return 0
 	if [ ! -f "$SCRIPT_PATH" ]; then
 		echo "Could not update the script: $SCRIPT_PATH is not a file." >&2
 		return 0
 	fi
-	if _download_script "$SCRIPT_URL" "$SCRIPT_PATH"; then
-		echo "Script updated to version $(_script_version "$SCRIPT_PATH")"
-	else
+	if ! _download_temp "$SCRIPT_URL" "$SCRIPT_PATH"; then
 		echo "Could not update the script: kept version $VERSION." >&2
+		return 0
 	fi
+	new=$(_script_version "$TMP_SCRIPT")
+	if _is_newer_version "$new" "$VERSION"; then
+		if ! "$BASH" "$TMP_SCRIPT" --prepare-update; then
+			rm -f "$TMP_SCRIPT"
+			echo "Could not prepare version $new: kept version $VERSION." >&2
+			return 0
+		fi
+		_install_downloaded "$new" || return 0
+		_handover
+		exit 0 # not reached: _handover replaces this process
+	fi
+	_install_downloaded "$new" || return 0
+}
+
+# Renames the downloaded TMP_SCRIPT over SCRIPT_PATH and reports <version>.
+_install_downloaded() { # <version>
+	if chmod +rx "$TMP_SCRIPT" && mv -f "$TMP_SCRIPT" "$SCRIPT_PATH"; then
+		echo "Script updated to version $1"
+		return 0
+	fi
+	rm -f "$TMP_SCRIPT"
+	echo "Could not update the script: kept version $VERSION." >&2
+	return 1
+}
+
+# Runs the new script file with the original arguments instead of this
+# process. DEV_PROXY_HANDOVER=1 tells it that the download is done.
+_handover() {
+	DEV_PROXY_HANDOVER=1 exec "$BASH" "$SCRIPT_PATH" ${MAIN_ARGS[@]+"${MAIN_ARGS[@]}"}
 }
 
 # Prints a warning when the root CA expires within 30 days or has expired.
@@ -357,8 +409,8 @@ _keep_container_ports() {
 # The new container gets a freshly pulled image (see _start).
 _update() {
 	_keep_container_ports
-	_uninstall
 	_update_script
+	_uninstall
 	_start
 }
 
@@ -486,6 +538,8 @@ _parse_args() {
 			echo "dev-proxy version $VERSION"
 			exit 0
 			;;
+		# Hidden, permanent: "update" asks a downloaded script to prepare.
+		--prepare-update) exit 0 ;;
 		--) ;;
 		-*) _arg_error "unknown option $option" ;;
 		*)
@@ -512,6 +566,7 @@ _parse_args() {
 # The update check runs after "list" and after every start, not for the
 # commands that stop or replace the proxy.
 main() {
+	MAIN_ARGS=("$@")
 	_parse_args "$@"
 	# A port counts as given when an option or the environment set it.
 	SECURE_PORT_GIVEN=${SECURE_PORT:+1}

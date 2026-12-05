@@ -30,6 +30,21 @@ assert_ne "" "$(dp_shim_calls 'match=hub')" "the updated script reads the Docker
 assert_eq "" "$(dp_shim_calls '^engine pull')" "the updated script does not pull"
 assert_eq "" "$(dp_shim_calls '^ping')" "the updated script does not ping"
 
+# A newer script whose --prepare-update fails is not installed: the old
+# script stays, and the update goes on with the old functions.
+sed -e 's/^VERSION=.*/VERSION=9.9.8/' -e 's/^\([[:space:]]*\)--prepare-update) exit 0 ;;/\1--prepare-update) exit 1 ;;/' "$DP_REPO/start-proxy.sh" >"$DP_TMP/master-9.9.8.sh"
+grep -q -- '--prepare-update) exit 1 ;;' "$DP_TMP/master-9.9.8.sh" || fail "sed did not change the --prepare-update branch"
+cp "$DP_TMP/start-proxy-1.2.9.sh" "$DP_TMP/before-9.9.8.sh"
+out=$(DP_MASTER_SCRIPT="$DP_TMP/master-9.9.8.sh" dp_run_script 1.2.9 update 2>&1) || fail "update failed: $out"
+echo "$out"
+assert_contains "$out" "Could not prepare version 9.9.8" "the failed preparation is reported"
+cmp -s "$DP_TMP/before-9.9.8.sh" "$DP_TMP/start-proxy-1.2.9.sh" || fail "the script changed although the preparation failed"
+echo "ok: the script is unchanged"
+assert_eq "" "$(cd "$DP_TMP" && shopt -s nullglob && echo .start-proxy*)" "no temporary file left (failed preparation)"
+dp_wait_proxy
+dp_wait_route app.localhost
+assert_contains "$(dp_curl https app.localhost /)" "Host: app.localhost" "proxy works after the failed preparation"
+
 # The new script updates itself when master has a newer stable version.
 sed 's/^VERSION=.*/VERSION=9.9.9/' "$DP_REPO/start-proxy.sh" >"$DP_TMP/master-9.9.9.sh"
 dp_shim_calls_clear
