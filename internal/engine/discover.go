@@ -4,6 +4,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -39,6 +40,23 @@ type Attempt struct {
 	// sockets, Docker for the Docker endpoint, empty for a pinned host.
 	Kind Kind
 	Err  error
+	// Slow is true when the connect to the socket worked, but the engine did
+	// not answer within the answer limit. Such an engine is there and may
+	// hold a container, so it is not the same as an engine that is absent.
+	Slow bool
+}
+
+// AnswerTimeoutError is the error of a socket that accepted the connect but
+// did not answer in time. It wraps context.DeadlineExceeded.
+type AnswerTimeoutError struct{ Err error }
+
+func (e *AnswerTimeoutError) Error() string { return e.Err.Error() }
+func (e *AnswerTimeoutError) Unwrap() error { return e.Err }
+
+// newAttempt returns an Attempt and sets Slow from err.
+func newAttempt(host string, kind Kind, err error) Attempt {
+	var t *AnswerTimeoutError
+	return Attempt{Host: host, Kind: kind, Err: err, Slow: errors.As(err, &t) && errors.Is(err, context.DeadlineExceeded)}
 }
 
 // PingInfo is what an engine answers on /_ping and /info.
@@ -90,20 +108,31 @@ var (
 
 func osPing(ctx context.Context, host string) (PingInfo, error) {
 	path := strings.TrimPrefix(host, "unix://")
+	connected := false
 	client := &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				d := net.Dialer{Timeout: dialTimeout}
-				return d.DialContext(ctx, "unix", path)
+				c, err := d.DialContext(ctx, "unix", path)
+				if err == nil {
+					connected = true
+				}
+				return c, err
 			},
 			DisableKeepAlives: true,
 		},
 	}
 	defer client.CloseIdleConnections()
 
+	timedOut := func(err error) error {
+		if connected && errors.Is(err, context.DeadlineExceeded) {
+			return &AnswerTimeoutError{Err: err}
+		}
+		return err
+	}
 	resp, err := get(ctx, client, "/_ping")
 	if err != nil {
-		return PingInfo{}, err
+		return PingInfo{}, timedOut(err)
 	}
 	_ = resp.Body.Close()
 	info := PingInfo{
@@ -117,7 +146,7 @@ func osPing(ctx context.Context, host string) (PingInfo, error) {
 	// it the endpoint is not usable.
 	resp, err = get(ctx, client, "/info")
 	if err != nil {
-		return PingInfo{}, err
+		return PingInfo{}, timedOut(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var body struct{ OperatingSystem string }
@@ -220,7 +249,7 @@ func Discover(ctx context.Context, sys System, pinned string) ([]Endpoint, []Att
 		default:
 			seen[resolve(path)] = true
 			if info, err := sys.Ping(ctx, pinned); err != nil {
-				atts = append(atts, Attempt{Host: pinned, Err: err})
+				atts = append(atts, newAttempt(pinned, "", err))
 			} else {
 				eps = append(eps, classify(pinned, "Docker", info))
 			}
@@ -235,7 +264,7 @@ func Discover(ctx context.Context, sys System, pinned string) ([]Endpoint, []Att
 		seen[real] = true
 		host := "unix://" + p.path
 		if _, err := sys.Ping(ctx, host); err != nil {
-			atts = append(atts, Attempt{Host: host, Kind: Podman, Err: err})
+			atts = append(atts, newAttempt(host, Podman, err))
 			continue
 		}
 		eps = append(eps, Endpoint{Kind: Podman, Host: host, Rootless: p.rootless, Mount: p.path, Desc: p.desc})
@@ -253,7 +282,7 @@ func Discover(ctx context.Context, sys System, pinned string) ([]Endpoint, []Att
 	seen[real] = true
 	info, err := sys.Ping(ctx, host)
 	if err != nil {
-		return eps, append(atts, Attempt{Host: host, Kind: Docker, Err: err})
+		return eps, append(atts, newAttempt(host, Docker, err))
 	}
 	if info.Libpod && hasPodman() {
 		return eps, atts // the same engine as a Podman endpoint above

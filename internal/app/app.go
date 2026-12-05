@@ -221,8 +221,8 @@ func (r *runner) proxyCommand(ctx context.Context, inv cli.Invocation) int {
 	defer conns.close()
 	found, attempts := env.Discover(ctx, file.Host)
 	var withContainer []engine.Endpoint
-	if !engineChosen(inv, file) && len(found) > 1 {
-		withContainer, err = conns.withContainer(ctx, found, name)
+	if !engineChosen(inv, file) && needsCheck(found, attempts) {
+		withContainer, err = conns.withContainer(ctx, found, attempts, name)
 		if err != nil {
 			return r.fail(err)
 		}
@@ -569,14 +569,45 @@ func (c *connections) having(ctx context.Context, found []engine.Endpoint, name 
 // name. It fails when none has it and one could not be checked: that
 // engine may hold the container, so another engine must not take its place
 // (a second proxy, or a command on the wrong one).
-func (c *connections) withContainer(ctx context.Context, found []engine.Endpoint, name string) ([]engine.Endpoint, error) {
+func (c *connections) withContainer(ctx context.Context, found []engine.Endpoint, attempts []engine.Attempt, name string) ([]engine.Endpoint, error) {
 	have, unchecked := c.having(ctx, found, name)
+	if len(have) == 0 {
+		// A socket that accepted the connect but did not answer in time
+		// is an engine that could not be checked.
+		for _, a := range attempts {
+			if a.Slow {
+				desc := "engine"
+				if a.Kind != "" {
+					desc = strings.ToUpper(string(a.Kind[:1])) + string(a.Kind[1:])
+				}
+				unchecked = append(unchecked, checkFailure{engine.Endpoint{Host: a.Host, Desc: desc}, a.Err})
+			}
+		}
+	}
 	if len(have) == 0 && len(unchecked) > 0 {
 		u := unchecked[0]
 		return nil, fmt.Errorf("cannot check engine %s (%s) for container %s: %w. To use another engine, choose it with --engine podman|docker",
 			u.ep.Desc, u.ep.Host, name, u.err)
 	}
 	return have, nil
+}
+
+// needsCheck tells whether the engines must be asked for the container: more
+// than one engine answered, or one answered and another accepted the
+// connect but did not answer in time.
+func needsCheck(found []engine.Endpoint, attempts []engine.Attempt) bool {
+	if len(found) > 1 {
+		return true
+	}
+	if len(found) == 0 {
+		return false
+	}
+	for _, a := range attempts {
+		if a.Slow {
+			return true
+		}
+	}
+	return false
 }
 
 // engineChosen tells whether --engine or the config file (its engine or its
@@ -721,10 +752,10 @@ func (r *runner) rootCAName(ctx context.Context, inv cli.Invocation, cfgPath str
 		return defaultRootCA, nil
 	}
 	var withContainer []engine.Endpoint
-	if !chosen && len(found) > 1 {
+	if !chosen && needsCheck(found, attempts) {
 		// An engine that could not be asked may hold the container with
 		// another root CA name: withContainer fails then. Do not guess.
-		withContainer, err = conns.withContainer(ctx, found, name)
+		withContainer, err = conns.withContainer(ctx, found, attempts, name)
 		if err != nil {
 			return "", err
 		}

@@ -1752,6 +1752,65 @@ func TestAppContainerOnTheHealthyEngineWorks(t *testing.T) {
 	}
 }
 
+// Docker answers and has no container; the rootless Podman socket accepted
+// the connect but did not answer in time. Podman may hold the container, so
+// no command guesses: each fails with the hint, and nothing is created.
+func TestAppFailsWhenAnEngineAcceptsButDoesNotAnswer(t *testing.T) {
+	for _, cmd := range []string{"start", "update", "list", "stop", "uninstall", "status"} {
+		h := newHarness(t, docker)
+		slow := &engine.AnswerTimeoutError{Err: context.DeadlineExceeded}
+		h.attempts = []engine.Attempt{{Host: rootlessPodman.Host, Kind: engine.Podman, Err: slow, Slow: true}}
+		if code := h.run(cmd); code != 1 {
+			t.Errorf("%s: exit %d; stderr %q", cmd, code, h.err.String())
+		}
+		want := "cannot check engine Podman (" + rootlessPodman.Host + ") for container dev-proxy"
+		if !strings.Contains(h.err.String(), want) || !strings.Contains(h.err.String(), "--engine") {
+			t.Errorf("%s: stderr %q, want %q and --engine", cmd, h.err.String(), want)
+		}
+		if got := h.fakes[docker.Host].Recorded(); len(got) != 0 {
+			t.Errorf("%s: calls on Docker: %v", cmd, got)
+		}
+		if _, ok := h.readConfig(); ok {
+			t.Errorf("%s: the config file was written", cmd)
+		}
+	}
+}
+
+// The same engine is absent (the connect is refused): Docker is used.
+func TestAppAbsentEngineDoesNotStopTheStart(t *testing.T) {
+	h := newHarness(t, docker)
+	h.attempts = []engine.Attempt{{Host: rootlessPodman.Host, Kind: engine.Podman, Err: errors.New("connect: connection refused")}}
+	if code := h.run("start"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+	if _, ok := h.fakes[docker.Host].Containers["dev-proxy"]; !ok {
+		t.Error("no container on Docker")
+	}
+}
+
+// The container is on the healthy engine: it is used, also when the other
+// engine accepted the connect and did not answer.
+func TestAppContainerOnHealthyEngineWorksWithSlowEngine(t *testing.T) {
+	h := newHarness(t, docker)
+	h.attempts = []engine.Attempt{{Host: rootlessPodman.Host, Kind: engine.Podman, Err: &engine.AnswerTimeoutError{Err: context.DeadlineExceeded}, Slow: true}}
+	h.fakes[docker.Host].Containers["dev-proxy"] = container("dev-proxy", "exited", "80", "443")
+	if code := h.run("start"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+	if got := h.fakes[docker.Host].Containers["dev-proxy"].State; got != "running" {
+		t.Errorf("the Docker container is %s", got)
+	}
+}
+
+// --engine skips the check, also with a slow engine.
+func TestAppChosenEngineSkipsTheSlowEngineCheck(t *testing.T) {
+	h := newHarness(t, docker)
+	h.attempts = []engine.Attempt{{Host: rootlessPodman.Host, Kind: engine.Podman, Err: &engine.AnswerTimeoutError{Err: context.DeadlineExceeded}, Slow: true}}
+	if code := h.run("--engine", "docker", "list"); code != 0 {
+		t.Fatalf("exit %d; stderr %q", code, h.err.String())
+	}
+}
+
 // --engine (or the engine of the config file) uses that engine only: a
 // broken other engine does not matter.
 func TestAppChosenEngineSkipsTheCheck(t *testing.T) {

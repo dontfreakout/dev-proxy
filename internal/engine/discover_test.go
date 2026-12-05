@@ -387,7 +387,17 @@ func TestDiscoverTooSlowAnswerIsAnAttempt(t *testing.T) {
 		t.Fatalf("eps=%v", eps)
 	}
 	last := atts[len(atts)-1]
-	if last.Host != host || !errors.Is(last.Err, context.DeadlineExceeded) {
+	if last.Host != host || !errors.Is(last.Err, context.DeadlineExceeded) || !last.Slow {
+		t.Fatalf("atts=%v", atts)
+	}
+}
+
+// A socket that refuses the connect is absent, not slow.
+func TestDiscoverRefusedConnectIsNotSlow(t *testing.T) {
+	host := "unix://" + filepath.Join(t.TempDir(), "none.sock")
+	_, atts := Discover(context.Background(), onlySocket(map[string]string{"DOCKER_HOST": host}, host), "")
+	last := atts[len(atts)-1]
+	if last.Host != host || last.Slow {
 		t.Fatalf("atts=%v", atts)
 	}
 }

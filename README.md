@@ -234,7 +234,10 @@ The launcher chooses the engine in this order:
    When more than one answers on the first setup in a terminal, the launcher asks which one to use and saves the answer in the configuration file.
    Without a terminal, it uses Podman (the rootless socket when it exists).
 
-When an engine answers but the launcher cannot check it for the container (for example, its API is too old), and no other engine has the container, the launcher stops with an error.
+When the launcher cannot check an engine for the container, and no other engine has the container, the launcher stops with an error.
+This happens when an engine answers but the check fails (for example, its API is too old).
+It also happens when the engine socket accepts the connection but the engine does not answer in time (for example, a rootless Podman that starts slowly), also when only one other engine answers.
+An engine that is absent (no socket, connection refused, no permission) is not an engine that cannot be checked.
 That engine can hold your proxy. Choose the engine with `--engine`, or set `engine` in the configuration file.
 
 #### Restart policy
