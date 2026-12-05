@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -35,7 +36,8 @@ type harness struct {
 	fakes       map[string]*enginetest.Fake // by Host
 	connectErr  map[string]error
 	out, err    bytes.Buffer
-	interactive bool
+	terminal    bool // stdout is a terminal
+	interactive bool // stdin and stdout are terminals
 	prompt      *fakePrompt
 	beforeUpd   func(ctx context.Context, args []string) (int, bool)
 }
@@ -79,6 +81,7 @@ func (h *harness) run(args ...string) int {
 		Stderr:      &h.err,
 		Home:        h.home,
 		Script:      script,
+		Terminal:    h.terminal,
 		Interactive: h.interactive,
 		Discover: func(context.Context) ([]engine.Endpoint, []engine.Attempt) {
 			return h.found, nil
@@ -87,7 +90,7 @@ func (h *harness) run(args ...string) int {
 			if err := h.connectErr[ep.Host]; err != nil {
 				return nil, err
 			}
-			return h.fakes[ep.Host], nil
+			return certsGuard{Fake: h.fakes[ep.Host], dir: h.certsDir()}, nil
 		},
 		SuggestPorts: func(engine.Endpoint) setup.Ports { return setup.Ports{HTTP: 8081, HTTPS: 8444} },
 		BeforeUpdate: h.beforeUpd,
@@ -96,6 +99,21 @@ func (h *harness) run(args ...string) int {
 		env.Prompt = h.prompt
 	}
 	return Run(context.Background(), args, env)
+}
+
+// certsGuard is the fake engine with the check of controller note 7: a
+// container is created only after the certs folder exists (bash "_init" ran
+// "mkdir -p" first), because the container mounts it.
+type certsGuard struct {
+	*enginetest.Fake
+	dir string
+}
+
+func (g certsGuard) Create(ctx context.Context, spec engine.CreateSpec) error {
+	if st, err := os.Stat(g.dir); err != nil || !st.IsDir() {
+		return fmt.Errorf("test: create of %s before the certs folder %s exists", spec.Name, g.dir)
+	}
+	return g.Fake.Create(ctx, spec)
 }
 
 func (h *harness) writeConfig(f config.File) {
@@ -230,6 +248,8 @@ func TestAppPortOptionsAndEnvironment(t *testing.T) {
 	}
 }
 
+// The folder exists before the create (certsGuard fails the create
+// otherwise), with mode 0755.
 func TestAppCreatesCertsDir(t *testing.T) {
 	h := newHarness(t)
 	if code := h.run("-c", "dp-unit-proxy", "-n", "dp_unit_net"); code != 0 {
@@ -607,8 +627,15 @@ func TestAppFirstSetupAsksInTerminal(t *testing.T) {
 		t.Errorf("config %+v", f)
 	}
 
-	// Without a terminal, or for another container, or for "list": no question.
-	for _, args := range [][]string{{"-c", "dp-unit-proxy", "-n", "dp_unit_net"}, {"list", "-c", "x", "-n", "y"}} {
+	// Without a terminal, or for another container, or for the commands that
+	// do not create a container (also with the default names): no question.
+	for _, args := range [][]string{
+		{"-c", "dp-unit-proxy", "-n", "dp_unit_net"},
+		{"list", "-c", "x", "-n", "y"},
+		{"list"},
+		{"stop"},
+		{"uninstall"},
+	} {
 		h := newHarness(t, rootlessPodman, docker)
 		h.interactive = true
 		h.prompt = &fakePrompt{}
@@ -622,6 +649,25 @@ func TestAppFirstSetupAsksInTerminal(t *testing.T) {
 	_ = h.run()
 	if len(h.prompt.asked) != 0 {
 		t.Errorf("no terminal: questions %q", h.prompt.asked)
+	}
+}
+
+// "list" runs show-vhosts.sh with a TTY only when stdout is a terminal.
+func TestAppListExecTTYOnlyInTerminal(t *testing.T) {
+	for _, terminal := range []bool{true, false} {
+		h := newHarness(t)
+		h.terminal = terminal
+		h.fake().Containers["dev-proxy"] = container("dev-proxy", "running", "8080", "8443")
+		if code := h.run("list"); code != 0 {
+			t.Fatalf("terminal=%v: exit %d; stderr %q", terminal, code, h.err.String())
+		}
+		want := "exec dev-proxy /bin/bash -c /app/show-vhosts.sh"
+		if terminal {
+			want = "exec -t dev-proxy /bin/bash -c /app/show-vhosts.sh"
+		}
+		if got := h.fake().Recorded(); !reflect.DeepEqual(got, []string{want}) {
+			t.Errorf("terminal=%v: calls %q, want %q", terminal, got, want)
+		}
 	}
 }
 
