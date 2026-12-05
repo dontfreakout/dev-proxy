@@ -42,17 +42,21 @@ dp_sandbox_run() {
 # (old scripts run "exec -it", which Docker refuses without a terminal).
 # Its stdin is /dev/null, so the pseudo-terminal never changes the mode of the
 # user's own terminal.
-# Uses script(1) from util-linux; falls back to Python's pty module where
-# script(1) is not installed. Both run the command as "$SHELL -c <command>".
+# Uses Python's pty module; falls back to script(1) from util-linux where
+# python3 is not installed. Both run the command through bash -c.
 dp_sandbox_run_tty() {
 	local command tty_tool
 	command=$(printf '%q ' "$@")
-	if tty_tool=$(type -P script); then
-		dp_sandbox_run "$tty_tool" -qec "$command" /dev/null </dev/null
-	elif tty_tool=$(type -P python3); then
+	# Python first: on stdin EOF, pty.spawn only stops reading stdin. util-linux
+	# script(1) writes a character into the terminal at EOF; with "docker exec
+	# -it" the container's terminal echoes it as "^@" into the output. A BSD
+	# script(1) (macOS) has no -qec, so only util-linux script is a fallback.
+	if tty_tool=$(type -P python3); then
 		dp_sandbox_run "$tty_tool" -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
 			"$DP_TMP/bin/bash" -c "$command" </dev/null
+	elif tty_tool=$(type -P script) && "$tty_tool" --version 2>/dev/null | grep -q util-linux; then
+		dp_sandbox_run "$tty_tool" -qec "$command" /dev/null </dev/null
 	else
-		fail "a run with a terminal needs script (util-linux) or python3"
+		fail "a run with a terminal needs python3 or script (util-linux)"
 	fi
 }

@@ -79,10 +79,9 @@ _run_image() { # <label> <image>
 	mkdir -p "$DP_CERTS"
 	"$DP_ENGINE" network create "$DP_NETWORK" >/dev/null
 	dp_start_image "$image"
-	_dp_wait_status 200 60 https localhost || fail "$image: https://localhost did not answer within 60 s"
-	_dp_wait_for_events || fail "$image: docker-gen receives no engine events"
-	dp_start_app app app.localhost -e VIRTUAL_PORT=80
-	dp_wait_route app.localhost
+	# The same start order for both images; the reference image (1.2.12)
+	# answers on https://localhost only after the first app is routed.
+	dp_wait_old_proxy_with_app app app.localhost
 
 	: >"$out"
 	while read -r -a fields; do

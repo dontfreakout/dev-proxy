@@ -50,6 +50,7 @@ Known differences that are accepted or not covered (also in the CHANGELOG):
 - Vhosts with `VIRTUAL_PROTO=grpc` get `grpc_set_header X-Real-IP`. nginx-proxy 1.2.2 did not set it.
 - The dev-proxy server for `localhost` and unknown hosts does not include these upstream opt-ins: QUIC `reuseport` with `ENABLE_HTTP3`, `ENABLE_PROXY_PROTOCOL` and the ACME location for unknown hosts.
 - `X-Forwarded-Host` always trusts the incoming header. `TRUST_DOWNSTREAM_PROXY=false` does not change it.
+- A 1.2.12 bug that is fixed: on an engine with no container that has `VIRTUAL_HOST`, 1.2.12 never reloads nginx (its notify script fails with zero vhosts), so its vhost page does not answer on HTTPS until the first app starts. The new image answers at once. The tests that start a 1.2.12 proxy start an app first.
 
 ### Behavior that stays as it is
 
@@ -108,6 +109,7 @@ Integration cases are in `tests/cases/`. `tests/run.sh` runs `start_and_route` o
 | Vhost page without internet (local Tailwind) | `tests/cases/offline_page.sh` |
 | Zero vhosts: `[]`, the `--list` answer of 1.2.12, exit codes, the last line of `start-proxy.sh list`, nginx reload after the last app stops | `tests/cases/zero_vhosts.sh` |
 | Root CA reuse, 10-year roots, warnings in the log and in the script, no replacement of roots, a failed openssl step keeps the old certificate | `tests/cases/root_ca.sh` |
+| A failed replacement of the shared certificate restores the old key; a failed write of `/vhosts.json` still reloads nginx and fails the notify script | `tests/cases/publish_failures.sh` |
 | New script with a 1.2.12 image and `DEV_PROXY_IMAGE`, no Docker Hub check for a custom image | `tests/cases/new_script_old_image.sh` |
 | Upgrade path: script 1.2.9 runs `update` while `master` serves the new script | `tests/cases/update_path.sh` |
 | Headers to apps, status codes and redirects compared with the 1.2.12 image, on the same requests | `tests/diff/run.sh` (requests in `tests/diff/requests.txt`, accepted differences in `tests/diff/accepted.txt`, empty today) |

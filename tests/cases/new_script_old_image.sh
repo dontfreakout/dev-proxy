@@ -16,9 +16,7 @@ assert_not_contains "$out" "check-root-ca" "no error from the root CA check"
 assert_not_contains "$out" "rror" "no error output"
 assert_not_contains "$out" "WARNING" "no warning"
 
-dp_wait_proxy
-dp_start_app app app.localhost -e VIRTUAL_PORT=80
-dp_wait_route app.localhost
+dp_wait_old_proxy_with_app app app.localhost
 assert_contains "$(dp_curl https app.localhost /)" "Host: app.localhost" "HTTPS reaches the app"
 
 dp_shim_calls_clear

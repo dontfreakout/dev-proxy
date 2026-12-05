@@ -285,7 +285,24 @@ dp_proxy_up() {
 dp_wait_proxy() {
 	_dp_wait_status 200 60 https localhost ||
 		fail "https://localhost did not answer within 60 s; last try: $(dp_status https localhost 2>&1)"
+	dp_wait_events
+}
+
+# Waits until docker-gen in the proxy receives engine events.
+dp_wait_events() {
 	_dp_wait_for_events || fail "docker-gen in $DP_CONTAINER receives no engine events"
+}
+
+# For the 1.2.12 image: it reloads nginx only when at least one vhost exists
+# (its notify script fails with zero vhosts), so on an engine without other
+# vhosts its vhost page answers only after the first app starts. Waits for
+# events, starts <app> on <host>, waits for its route, then for the vhost page.
+dp_wait_old_proxy_with_app() { # <app> <host>
+	dp_wait_events
+	dp_start_app "$1" "$2" -e VIRTUAL_PORT=80
+	dp_wait_route "$2"
+	_dp_wait_status 200 60 https localhost ||
+		fail "https://localhost did not answer within 60 s; last try: $(dp_status https localhost 2>&1)"
 }
 
 # Socket of the engine, as start-proxy.sh chooses it.
