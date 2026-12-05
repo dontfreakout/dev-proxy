@@ -10,9 +10,21 @@ permissions:
 jobs:
   guard:
     runs-on: ubuntu-24.04
+    outputs:
+      latest: ${{ steps.flags.outputs.latest }}
+      dev: ${{ steps.flags.outputs.dev }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
       - run: ci/check-version.sh --tag "$GITHUB_REF_NAME"
+      # latest: this is the highest stable version. dev: this is the highest version of all tags.
+      - id: flags
+        run: git tag -l 'v*' | ci/tag-flags.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+      # Tags only on develop or release/X.Y.x. A tag that gets latest also needs master in its history.
+      - if: ${{ steps.flags.outputs.latest != 'true' }}
+        run: ci/check-branch.sh "$GITHUB_REF_NAME"
+      - if: ${{ steps.flags.outputs.latest == 'true' }}
+        run: ci/check-branch.sh --needs-master-ancestor "$GITHUB_REF_NAME"
       - if: ${{ !contains(github.ref_name, '-') }}
         run: ci/check-version.sh --stable
 
@@ -21,7 +33,7 @@ jobs:
     uses: ./.github/workflows/pr.yml
 
   publish:
-    needs: tests
+    needs: [guard, tests]
     runs-on: ubuntu-24.04
     permissions: { contents: read, packages: write }
     steps:
@@ -38,22 +50,30 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/dev-proxy
+          # No automatic latest: only the guard decides it.
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=dev
+            type=raw,value=latest,enable=${{ needs.guard.outputs.latest == 'true' }}
+            type=raw,value=dev,enable=${{ needs.guard.outputs.dev == 'true' }}
       - id: meta-hub
         if: ${{ !contains(github.ref_name, '-') }}
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/dev-proxy
-          tags: type=semver,pattern={{version}}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ needs.guard.outputs.latest == 'true' }}
       - name: Check tag policy
         env:
           GHCR_TAGS: ${{ steps.meta-ghcr.outputs.tags }}
           HUB_TAGS: ${{ steps.meta-hub.outputs.tags }}
+          LATEST: ${{ needs.guard.outputs.latest == 'true' && 'yes' || 'no' }}
+          DEV: ${{ needs.guard.outputs.dev == 'true' && 'yes' || 'no' }}
         run: |
           printf '%s\n%s\n' "$GHCR_TAGS" "$HUB_TAGS" | sed '/^$/d' > tags.txt
-          ci/check-tags.sh "$GITHUB_REF_NAME" < tags.txt
+          ci/check-tags.sh "$GITHUB_REF_NAME" --latest "$LATEST" --dev "$DEV" < tags.txt
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
