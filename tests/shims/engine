@@ -3,7 +3,9 @@
 # It forwards every command to the real engine, but never pulls: a pull would
 # replace the image under test, and a failed pull would stop old scripts (set -e).
 # Every call is logged in $DP_TMP/shim-calls.log (see dp_shim_calls).
-# The real engine runs with the host PATH, because it looks up its own helpers there.
+# The real engine runs with the host PATH, because it looks up its own helpers there,
+# and with the user's XDG_DATA_HOME: the sandbox moves it into the test folder
+# (the launcher's binary cache), but rootless Podman keeps its images there.
 
 [ -z "${DP_TMP-}" ] || echo "engine $*" >>"$DP_TMP/shim-calls.log"
 
@@ -12,4 +14,9 @@ if [ "${1-}" = pull ]; then
 	exit 0
 fi
 
+if [ -n "${DP_HOST_XDG_DATA_HOME-}" ]; then
+	export XDG_DATA_HOME=$DP_HOST_XDG_DATA_HOME
+else
+	unset XDG_DATA_HOME
+fi
 PATH=$DP_HOST_PATH exec "$DP_REAL_ENGINE" "$@"

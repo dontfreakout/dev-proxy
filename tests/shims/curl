@@ -2,17 +2,21 @@
 # Test shim for curl. It serves fixtures for the two URLs that start-proxy.sh
 # fetches, so tests never touch the real master branch or Docker Hub:
 # - the master script: the content of $DP_MASTER_SCRIPT
-# - the Docker Hub tag list: "latest" and the version label of the image under test
-# Every other URL, and every URL when DP_OFFLINE is set, fails like an
-# unreachable host (exit 7).
+# - the Docker Hub tag list: the content of $DP_TMP/hub-tags.json ("latest" and
+#   the version label of the image under test, see dp_sandbox_init)
+# A file:// URL (the bootstrap downloads the launcher from the local release
+# folder, see DEV_PROXY_TEST_RELEASE_URL) goes to the real curl with all
+# arguments. Every other URL, and every URL when DP_OFFLINE is set, fails like
+# an unreachable host (exit 7).
 # Output goes to stdout, or to the file given with -o/--output.
 
 # Every call is logged in $DP_TMP/shim-calls.log (see dp_shim_calls), with the
-# fixture that matched: match=master, match=hub or match=none.
+# fixture that matched: match=master, match=hub, match=file or match=none.
 _log() { # <match>
 	[ -z "${DP_TMP-}" ] || echo "curl $args_text match=$1" >>"$DP_TMP/shim-calls.log"
 }
 args_text=$*
+args=("$@")
 
 if [ -n "${DP_OFFLINE-}" ]; then
 	_log none
@@ -34,19 +38,27 @@ while [ $# -gt 0 ]; do
 	*hub.docker.com*dontfreakout/dev-proxy/tags*)
 		body=tags
 		;;
+	file://*)
+		body=file
+		;;
 	esac
 	shift
 done
 
 case "$body" in
-master | tags) _log "${body/tags/hub}" ;;
+master | file) _log "$body" ;;
+tags) _log hub ;;
 *) _log none ;;
 esac
+
+if [ "$body" = file ]; then
+	exec "$DP_REAL_CURL" "${args[@]}"
+fi
 
 _body() {
 	case "$body" in
 	master) cat "$DP_MASTER_SCRIPT" ;;
-	tags) printf '{"count":2,"results":[{"name":"latest"},{"name":"%s"}]}\n' "$DP_IMAGE_LABEL" ;;
+	tags) cat "$DP_TMP/hub-tags.json" ;;
 	esac
 }
 

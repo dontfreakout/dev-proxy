@@ -7,7 +7,7 @@ SHELLCHECK_IMAGE := docker.io/koalaman/shellcheck:v0.11.0
 # Without a container engine: make lint SHELLCHECK=shellcheck (a local binary;
 # other versions may report other warnings).
 SHELLCHECK ?=
-LINT_FILES := start-proxy.sh launcher/bootstrap.sh $(wildcard src/*.sh src/build/*.sh ci/*.sh) $(shell find tests -name '*.sh' -not -path 'tests/fixtures/*' | sort)
+LINT_FILES := start-proxy.sh $(wildcard src/*.sh src/build/*.sh ci/*.sh) $(shell find tests -name '*.sh' -not -path 'tests/fixtures/*' | sort)
 
 .DEFAULT_GOAL := help
 .PHONY: help build lint test-unit test diff-test launcher test-go release-checksums
@@ -62,7 +62,7 @@ test-go: ## Run the Go unit tests
 test-unit: ## Run the unit tests (no engine needed)
 	/bin/bash tests/unit/run.sh
 
-test: ## Run the integration tests (needs "make build"; set DP_ENGINE, DP_HTTP_PORT, DP_HTTPS_PORT)
+test: ## Run the integration tests (needs "make build" and Go: they build the launcher; set DP_ENGINE, DP_HTTP_PORT, DP_HTTPS_PORT)
 	bash tests/run.sh
 
 diff-test: ## Compare the test image with dontfreakout/dev-proxy:1.2.12 (the ports of DP_HTTP_PORT and DP_HTTPS_PORT, else default and high ports)

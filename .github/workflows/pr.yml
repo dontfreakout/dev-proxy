@@ -75,6 +75,10 @@ jobs:
             echo "podman is still on PATH" >&2
             exit 1
           fi
+      # tests/run.sh builds the launcher (Go) for the integration tests.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - run: make build
       - name: Test on ports 80 and 443
         if: ${{ matrix.ports == 'default' }}
@@ -103,6 +107,10 @@ jobs:
           done
           echo "Podman socket did not appear" >&2
           exit 1
+      # tests/run.sh builds the launcher (Go) for the integration tests.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - run: make build ENGINE=podman
       # No port variables: the scripts use their rootless Podman defaults (8080 and 8443).
       - run: make test DP_ENGINE=podman

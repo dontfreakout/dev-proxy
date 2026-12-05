@@ -18,6 +18,14 @@ DP_SCRIPTS=${DP_SCRIPTS:-1.0.11 1.0.14 1.1.0 1.2.9 1.3.0 new}
 DP_HTTP_PORT=${DP_HTTP_PORT:-}
 DP_HTTPS_PORT=${DP_HTTPS_PORT:-}
 
+# The Go launcher of the tests. tests/run.sh builds it once per run into the
+# folder DP_BUILD (dp_build_init), with a test key that self-update trusts.
+DP_BUILD=${DP_BUILD:-}
+# A plain version that is newer than every real one. Master serves a bootstrap
+# of this version when a case tests an update to a newer launcher (bash 1.3.0
+# hands over only to a plain X.Y.Z version).
+DP_NEXT_VERSION=9.9.9
+
 # dp_setup saves the original image IDs of the two names below in this file
 # before it tags them, and the next dp_setup restores them if a run died.
 DP_TAG_STATE=${DP_TAG_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/dev-proxy-tests/tags}
@@ -210,30 +218,169 @@ _dp_remove_tmp() {
 	rm -rf "$DP_TMP" || echo "WARNING: could not remove $DP_TMP" >&2
 }
 
+############################### Launcher build ################################
+
+# Prints the version of start-proxy.sh, read the way old scripts read it.
+dp_repo_version() {
+	grep -m 1 'VERSION=' "$DP_REPO/start-proxy.sh" | cut -d = -f 2 | tr -d '"'
+}
+
+# Prints the platform of this host as the bootstrap names it (uname -s and
+# uname -m): <os>_<arch>, for example linux_amd64.
+dp_platform() {
+	local os arch
+	case "$(uname -s)" in
+	Linux) os=linux ;;
+	Darwin) os=darwin ;;
+	*) fail "unsupported platform $(uname -s)" ;;
+	esac
+	case "$(uname -m)" in
+	x86_64 | amd64) arch=amd64 ;;
+	arm64 | aarch64) arch=arm64 ;;
+	*) fail "unsupported CPU $(uname -m)" ;;
+	esac
+	echo "${os}_$arch"
+}
+
+_dp_sha256() { # <file>
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | cut -d ' ' -f 1
+	else
+		shasum -a 256 "$1" | cut -d ' ' -f 1
+	fi
+}
+
+# Runs go in the repository, with the user's config home (dp_setup moves
+# XDG_CONFIG_HOME, where go keeps its own settings).
+_dp_go() { # <go arguments...>
+	(cd "$DP_REPO" && XDG_CONFIG_HOME=${DP_USER_CONFIG_HOME:-${XDG_CONFIG_HOME-}} go "$@")
+}
+
+# Fills the folder DP_BUILD (tests/run.sh creates it): a new test key pair
+# (tools/keygen), the signing tool (tools/sign), and the launchers of the
+# version of start-proxy.sh and of DP_NEXT_VERSION. Needs Go (go.mod names
+# the version; GOTOOLCHAIN=auto lets go download it).
+dp_build_init() {
+	local keys
+	[ -n "$DP_BUILD" ] && [ -d "$DP_BUILD" ] || fail "DP_BUILD is not a folder"
+	command -v go >/dev/null 2>&1 || fail "go not found: the integration tests build the launcher (see go.mod)"
+	keys=$(_dp_go run ./tools/keygen) || fail "go run ./tools/keygen failed"
+	(
+		umask 077
+		printf '%s\n' "$keys" | sed -n 's/^PRIVATE_KEY_SEED_BASE64=//p' >"$DP_BUILD/test-key"
+	)
+	printf '%s\n' "$keys" | sed -n 's/^PUBLIC_KEY_HEX=//p' >"$DP_BUILD/test-key.pub"
+	[ -s "$DP_BUILD/test-key" ] && [ -s "$DP_BUILD/test-key.pub" ] || fail "tools/keygen printed no key pair"
+	_dp_go build -o "$DP_BUILD/sign" ./tools/sign || fail "cannot build tools/sign"
+	dp_build_launcher "$(dp_repo_version)" >/dev/null
+	dp_build_launcher "$DP_NEXT_VERSION" >/dev/null
+}
+
+# Prints the path of the launcher of <version> for this host, built like
+# "make launcher" plus the test public key (update.extraKeyHex), with its
+# signature file <path>.sig. Builds it once per run.
+dp_build_launcher() { # <version>
+	local version=$1 bin
+	[ -n "$DP_BUILD" ] && [ -s "$DP_BUILD/test-key.pub" ] ||
+		fail "no launcher build: run the cases through tests/run.sh"
+	bin=$DP_BUILD/v$version/dev-proxy
+	if [ ! -f "$bin.sig" ]; then
+		mkdir -p "$DP_BUILD/v$version"
+		CGO_ENABLED=0 _dp_go build -trimpath -buildvcs=false -ldflags "-s -w \
+-X github.com/dontfreakout/dev-proxy/internal/buildinfo.Version=$version \
+-X github.com/dontfreakout/dev-proxy/internal/update.extraKeyHex=$(cat "$DP_BUILD/test-key.pub")" \
+			-o "$bin" ./cmd/dev-proxy >&2 || fail "cannot build the launcher $version"
+		DP_TEST_SIGNING_KEY=$(cat "$DP_BUILD/test-key") "$DP_BUILD/sign" -key-env DP_TEST_SIGNING_KEY "$bin" >/dev/null ||
+			fail "cannot sign the launcher $version"
+	fi
+	echo "$bin"
+}
+
+# Prepares a release of the launcher <version> (default: the version of
+# start-proxy.sh) as GitHub serves its assets: <dir>/v<version>/
+# dev-proxy-<os>-<arch> and its .sig. Writes a copy of start-proxy.sh with
+# this version, and with the SHA-256 of the binary on the checksum line of this
+# platform (the other lines get 64 zeros), to $DP_TMP/bootstrap.sh (the version
+# of start-proxy.sh) or $DP_TMP/bootstrap-<version>.sh. Prints its path.
+dp_prepare_release() { # <dir> [version]
+	local dir=$1 version=${2:-$(dp_repo_version)} bin platform out p sum
+	# (Often called in $(...), where "set -e" does not apply: check each step.)
+	[ -n "${DP_TMP-}" ] || fail "call dp_setup first"
+	bin=$(dp_build_launcher "$version") || fail "no launcher $version"
+	platform=$(dp_platform) || fail "unknown platform"
+	if ! { mkdir -p "$dir/v$version" &&
+		cp "$bin" "$dir/v$version/dev-proxy-${platform/_/-}" &&
+		cp "$bin.sig" "$dir/v$version/dev-proxy-${platform/_/-}.sig"; }; then
+		fail "cannot write the release $version to $dir"
+	fi
+
+	if [ "$version" = "$(dp_repo_version)" ]; then
+		out=$DP_TMP/bootstrap.sh
+	else
+		out=$DP_TMP/bootstrap-$version.sh
+	fi
+	awk -v v="$version" '!done && /^VERSION=/ { print "VERSION=" v; done = 1; next } { print }' \
+		"$DP_REPO/start-proxy.sh" >"$out" || fail "cannot write $out"
+	sum=$(_dp_sha256 "$bin") && [ ${#sum} -eq 64 ] || fail "cannot compute the SHA-256 of $bin"
+	for p in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
+		if [ "$p" = "$platform" ]; then
+			echo "$p $sum"
+		else
+			echo "$p 0000000000000000000000000000000000000000000000000000000000000000"
+		fi
+	done >"$DP_TMP/sums-$version.txt"
+	"$DP_REPO/ci/write-checksums.sh" "$out" "$DP_TMP/sums-$version.txt" >&2 ||
+		fail "cannot write the checksums into $out"
+	chmod +x "$out" || fail "cannot chmod $out"
+	echo "$out"
+}
+
 ############################### Scripts and proxy #############################
 
-# Runs start-proxy.sh (old version or "new" = the repo copy) in the sandbox,
-# with the command first, because old scripts ignore a command after options.
-# Prints the output (stdout and stderr) and returns the script's exit code.
+# Runs start-proxy.sh in the sandbox: an old version (a fixture), or "new" (a
+# copy of $DP_TMP/bootstrap.sh, see dp_prepare_release, with --engine
+# $DP_ENGINE). The command comes first, because old scripts ignore a command
+# after options. Prints the output (stdout and stderr) and returns the
+# script's exit code. Settings (environment):
+#   DP_MASTER_SCRIPT   the file that master serves (default: the run's copy)
+#   DP_OFFLINE=1       no internet (curl, ping and the launcher's requests fail)
+#   DP_TTY=1           run in a pseudo-terminal (dp_sandbox_run_tty);
+#                      DP_TTY_INPUT is then the text typed into it
+#   DP_DEFAULT_NAMES=1 no -c and no -n: the launcher's default names are the
+#                      test names (DEV_PROXY_TEST_DEFAULT_CONTAINER/_NETWORK).
+#                      Only for a file that is a bootstrap: an old script would
+#                      use the user's names dev-proxy and proxy_network.
 dp_run_script() { # <version|new> [command]
 	local version=$1 source copy status=0
 	[ -n "${DP_TMP-}" ] || fail "call dp_setup first"
 	shift
 	if [ "$version" = new ]; then
-		source=$DP_REPO/start-proxy.sh
+		if [ ! -f "$DP_TMP/bootstrap.sh" ]; then
+			dp_prepare_release "$DP_TMP/release" >/dev/null
+		fi
+		source=$DP_TMP/bootstrap.sh
 	else
 		source=$DP_REPO/tests/fixtures/scripts/start-proxy-$version.sh
 	fi
 	[ -f "$source" ] || fail "no start-proxy.sh for version $version"
 
-	# A copy per test, because old scripts can replace their own file ($0).
+	# A copy per test, because the scripts can replace their own file.
 	copy=$DP_TMP/start-proxy-$version.sh
 	if [ ! -f "$copy" ]; then
 		cp "$source" "$copy"
 		chmod +x "$copy"
 	fi
 
-	local args=("$@" -c "$DP_CONTAINER" -n "$DP_NETWORK")
+	local args=("$@")
+	if [ -n "${DP_DEFAULT_NAMES-}" ]; then
+		grep -q '^SHA256_linux_amd64=' "$copy" ||
+			fail "DP_DEFAULT_NAMES: $copy is not a bootstrap (an old script would use the user's default names)"
+	else
+		args+=(-c "$DP_CONTAINER" -n "$DP_NETWORK")
+	fi
+	if [ "$version" = new ]; then
+		args+=(--engine "$DP_ENGINE")
+	fi
 	if [ -n "$DP_HTTPS_PORT" ]; then
 		args+=(-s "$DP_HTTPS_PORT")
 	fi
@@ -251,7 +398,7 @@ dp_run_script() { # <version|new> [command]
 	fi
 
 	# Old scripts run "list" with "exec -it", which needs a terminal.
-	if [ "$version" != new ] && [ "${1-}" = list ]; then
+	if [ -n "${DP_TTY-}" ] || { [ "$version" != new ] && [ "${1-}" = list ]; }; then
 		dp_sandbox_run_tty "$copy" "${args[@]}" >"$DP_TMP/script.out" 2>&1 || status=$?
 	else
 		dp_sandbox_run "$copy" "${args[@]}" >"$DP_TMP/script.out" 2>&1 || status=$?

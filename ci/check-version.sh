@@ -5,8 +5,8 @@
 #
 # Reads the last LABEL version="X" from DIR/Dockerfile and the first line with VERSION= of
 # DIR/start-proxy.sh (the way clients read it) (DIR defaults to the repository root).
-# --file PATH names another script, relative to DIR (for example
-# launcher/bootstrap.sh). Fails when the versions differ. With --stable it also
+# --file PATH names another script, relative to DIR (for example a copy of the
+# bootstrap). Fails when the versions differ. With --stable it also
 # fails when the version is not a plain X.Y.Z or when "bash -n" of the script
 # fails. With --bootstrap it also fails unless the four lines SHA256_linux_amd64=,
 # SHA256_linux_arm64=, SHA256_darwin_amd64= and SHA256_darwin_arm64= follow the

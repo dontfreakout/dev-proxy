@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Unit tests for launcher/bootstrap.sh (run by tests/unit/run.sh).
+# Unit tests for the bootstrap start-proxy.sh (run by tests/unit/run.sh).
 #
 # Each test calls _bs_setup: it makes a copy of the bootstrap in $UNIT_TMP with
 # the four checksum lines set to the checksum of a fake binary, and sets PATH to
@@ -16,7 +16,7 @@
 #   STUB_BIN_STATUS              exit code of the fake binary for other arguments
 # shellcheck disable=SC2329 # tests replace functions of the script
 
-BOOTSTRAP_UNDER_TEST=$DP_REPO/launcher/bootstrap.sh
+BOOTSTRAP_UNDER_TEST=$DP_REPO/start-proxy.sh
 # Not linked: sha256sum in the shasum test, perl, readlink.
 BS_TOOLS="cat chmod cp cut dirname grep id mkdir mktemp mv rm sed tr"
 
@@ -136,7 +136,7 @@ test_bootstrap_first_version_line_is_canonical() {
 
 test_bootstrap_format_matches_go_parser() {
 	local out
-	out=$("$DP_REPO/ci/check-version.sh" --bootstrap --file launcher/bootstrap.sh 2>&1) ||
+	out=$("$DP_REPO/ci/check-version.sh" --bootstrap 2>&1) ||
 		fail "check-version --bootstrap failed: $out"
 	assert_contains "$out" "ok" "check-version result"
 }
@@ -158,7 +158,7 @@ _bs_platform() { # <uname -s> <uname -m>
 test_bootstrap_platform_mapping() {
 	local status=0 out
 	_bs_setup
-	# shellcheck source=launcher/bootstrap.sh
+	# shellcheck source=start-proxy.sh
 	. "$BS_SCRIPT"
 	assert_eq "linux amd64" "$(_bs_platform Linux x86_64)" "Linux x86_64"
 	assert_eq "linux amd64" "$(_bs_platform Linux amd64)" "Linux amd64"
