@@ -1,8 +1,9 @@
 # shellcheck shell=bash
-# The direct way (no script): a launcher creates the container through the engine
-# API with the contract run command plus restart policy unless-stopped, and
-# lists the vhosts with "/app/show-vhosts.sh --list" through exec without a
-# TTY. A restart of the container must keep the proxy working.
+# A start without the script, as another launcher may do it: the container is
+# created through the engine with the contract run command plus restart policy
+# unless-stopped, and the vhosts are listed with "/app/show-vhosts.sh --list"
+# through exec without a TTY. A restart of the container must keep the proxy
+# working.
 
 dp_setup
 mkdir -p "$DP_CERTS"

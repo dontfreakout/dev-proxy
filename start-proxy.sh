@@ -285,7 +285,8 @@ _image_name() {
 }
 
 # Sets RUN_ARGS to the arguments of the container run command. Old scripts
-# and other launchers create the container with the same arguments: keep their order.
+# and other launchers create the container with the same arguments: keep
+# their order.
 _compose_run_args() {
 	RUN_ARGS=(run -d --name "$CONTAINER_NAME" --net "$NETWORK_NAME" --security-opt label=disable
 		-p "$INSECURE_PORT:$INSECURE_PORT" -p "$SECURE_PORT:$SECURE_PORT"

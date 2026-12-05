@@ -81,7 +81,7 @@ Never tag an older stable version after a newer one: the `latest` logic of the m
 ### Promotion rule
 
 Release only when CI is green and a pre-release has run on `:dev` for at least one week without regressions.
-The maintainer, on rootless Podman, run it during this time.
+Testers, and the maintainer on rootless Podman, run it during this time.
 
 ## Commit messages
 

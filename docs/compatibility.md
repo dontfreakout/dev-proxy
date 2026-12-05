@@ -6,8 +6,8 @@ Every change must therefore be backward compatible. This page lists what clients
 Clients:
 
 - **Public users** run only `start-proxy.sh` (Linux and macOS, Docker or Podman). A copy of the script, from version 1.1.1 on, checks the raw `master` URL and offers `update`, which replaces the script with whatever `master` serves.
-- **Other launchers** may create the container through the engine API with the same parameters as `start-proxy.sh`, and runs `/app/show-vhosts.sh --list` through exec without a TTY. another launcher can pick any image with `image_name`.
-- Both clients run `dontfreakout/dev-proxy:latest` by default.
+- **Other launchers** may start the image without the script: through the engine API, with the same parameters as `start-proxy.sh`. They may run `/app/show-vhosts.sh --list` through exec without a TTY.
+- Clients run `dontfreakout/dev-proxy:latest` unless they choose another image.
 
 ## Image contract
 
@@ -26,7 +26,7 @@ The image must keep the following:
 |---|---|
 | `HTTP_PORT`, `HTTPS_PORT` | nginx listens on these ports **inside** the container (container port = host port). Values such as `080` or `8443` work. Unset means 80 and 443. |
 | `AUTOCERT=shared` | At start, and on every container change, the image creates `shared.crt` and `shared.key`, signed by the root CA, with all vhost names as SANs (plus `localhost` and IP `127.0.0.1`). Every vhost uses this certificate, even when the container sets `CERT_NAME`. |
-| Root CA files | `RootCa.pem`, `RootCa.crt` and `RootCa.key` in `/etc/nginx/certs`. Existing files are reused and never replaced: this includes roots made by older images and foreign roots (for example a company CA). The `ROOTCA` environment variable renames the files. |
+| Root CA files | `RootCa.pem`, `RootCa.crt` and `RootCa.key` in `/etc/nginx/certs`. Existing files are reused and never replaced: this includes roots made by older images and foreign roots made outside dev-proxy. The `ROOTCA` environment variable renames the files. |
 | Docker socket | `/tmp/docker.sock`, mounted read-only. Docker and Podman (rootful and rootless). |
 | `/bin/bash`, `/app/show-vhosts.sh` | `start-proxy.sh list` runs `/app/show-vhosts.sh` through `exec`. Other launchers may run `/app/show-vhosts.sh --list` without a TTY. The flags `--list` and `--json` and their output formats stay. With no vhosts, `--list` prints `No server names found in the nginx configuration.` on stdout and exits with code 1, as in 1.2.12; `--json` prints `[]` and exits with code 0. |
 | `LABEL version` | Old scripts read it with `inspect --format {{.Config.Labels.version}}`. |
@@ -100,7 +100,7 @@ Integration cases are in `tests/cases/`. `tests/run.sh` runs `start_and_route` o
 | Contract item | Test |
 |---|---|
 | Run command, ports, `AUTOCERT`, SAN list, redirects, unknown host, `/vhosts.json`, `/certs/RootCa.crt`, `show-vhosts.sh --list` and `--json`, old scripts and the new script | `tests/cases/start_and_route.sh` |
-| direct start (no script), restart policy, `show-vhosts.sh --list` without a TTY, restart of the container | `tests/cases/direct_start.sh` |
+| Start without the script (the contract run command through the engine), restart policy, `show-vhosts.sh --list` without a TTY, restart of the container | `tests/cases/direct_start.sh` |
 | Apps without `VIRTUAL_PORT`, several names in `VIRTUAL_HOST`, restart with the default command, root kept | `tests/cases/upstream_basics.sh` |
 | FastCGI, no keepalive, no buffering, `X-Forwarded-Host` with port (this assertion runs only when the HTTPS port is not 443), websocket, `ca.crt` does not enable client certificates | `tests/cases/compat_upstream.sh` |
 | Apps that start at the same moment get one shared certificate | `tests/cases/concurrent_start.sh` |

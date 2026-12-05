@@ -4,7 +4,7 @@
 
 dp_setup
 mkdir -p "$DP_CERTS"
-# foreign root with a world-readable key
+# a foreign root with a world-readable key (mode 0644)
 openssl req -x509 -nodes -new -sha256 -days 365 -newkey rsa:2048 \
 	-keyout "$DP_CERTS/RootCa.key" -out "$DP_CERTS/RootCa.pem" -subj "/CN=Test External CA" 2>/dev/null
 cp "$DP_CERTS/RootCa.pem" "$DP_CERTS/RootCa.crt"
