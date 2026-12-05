@@ -35,7 +35,7 @@ for platform in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
 	[ "${line%% *}" = "$platform" ] || die "line $i of $sums must start with $platform"
 	sum=${line#* }
 	case "$sum" in
-	*[!0-9a-f]* | "") die "the sum of $platform is not 64 lowercase hex characters" ;;
+	*[!0123456789abcdef]* | "") die "the sum of $platform is not 64 lowercase hex characters" ;;
 	esac
 	[ "${#sum}" -eq 64 ] || die "the sum of $platform is not 64 lowercase hex characters"
 	args="$args -v s$i=$sum"

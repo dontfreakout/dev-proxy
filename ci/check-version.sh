@@ -67,7 +67,7 @@ script_version=$(grep -m 1 "VERSION=" "$root/$file" | cut -d "=" -f 2 | tr -d '"
 
 if [ -n "$stable" ]; then
 	case "$docker_version" in
-	*[!0-9.]* | .* | *. | *..* | *.*.*.*) die "$docker_version is not a stable X.Y.Z version" ;;
+	*[!0123456789.]* | .* | *. | *..* | *.*.*.*) die "$docker_version is not a stable X.Y.Z version" ;;
 	*.*.*) ;;
 	*) die "$docker_version is not a stable X.Y.Z version" ;;
 	esac
@@ -86,7 +86,7 @@ if [ -n "$bootstrap" ]; then
 		esac
 		sum=${line#"SHA256_$platform="}
 		case "$sum" in
-		*[!0-9a-f]*) die "$file: SHA256_$platform does not hold 64 lowercase hex characters" ;;
+		*[!0123456789abcdef]*) die "$file: SHA256_$platform does not hold 64 lowercase hex characters" ;;
 		esac
 		[ "${#sum}" -eq 64 ] || die "$file: SHA256_$platform does not hold 64 lowercase hex characters"
 	done
