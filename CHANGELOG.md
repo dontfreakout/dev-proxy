@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.4.0-dev.1
+Pre-release. The image is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:1.4.0-dev.1`). There is also a GitHub pre-release with the launcher binaries. See [CONTRIBUTING.md](CONTRIBUTING.md).
+### Enhancements
+- `start-proxy.sh` is now a small bootstrap, and the proxy logic is a Go launcher. On the first run, the script downloads the launcher binary of its version from the GitHub release, checks its SHA-256 against the value in the script, test-runs it and keeps it in `${XDG_DATA_HOME:-~/.local/share}/dev-proxy/bin/`. The download URL, the commands and the options of the script stay as they are. The launcher needs macOS 13 or later, or Linux. Older systems use the script of version 1.3.0: `https://raw.githubusercontent.com/dontfreakout/dev-proxy/v1.3.0/start-proxy.sh`.
+- Every command, option, default and exit code of 1.3.0 keeps working, except the accepted differences below. The `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` variables apply to the update checks.
+- New command `status`: exit code 0 when the proxy runs, 3 when it does not run, 1 on an error.
+- New command `cert-install`: installs the proxy root CA in the system trust store. `--dry-run` only shows the steps.
+- New command `self-update`: updates the script and the launcher, but not the container. A launcher binary is accepted only with a valid signature and a matching checksum.
+- New option `--engine podman|docker`. Without it, the launcher tries Podman first, by the sockets that it can reach, then Docker.
+- New config file `${XDG_CONFIG_HOME:-~/.config}/dev-proxy/config.yaml` with the keys `engine`, `host`, `http_port` and `https_port`. Options win over the file. A container that exists keeps its ports, and the launcher prints a note when they differ. `update` applies the file. The launcher imports the ports of a container that an older script made.
+- First setup questions: on the first setup, in a terminal, when no port option or config file gives the ports, the launcher asks for the ports.
+- The proxy container has the restart policy `unless-stopped`. A proxy that you stopped stays stopped after a reboot.
+- Slow engines: a rootless Podman that starts on demand has 10 seconds to answer. An engine that accepts the connection but does not answer stops `start` and `update` when no engine has the proxy container, with a hint to use `--engine`. An engine that is absent does not stop them.
+- An engine that cannot be checked (also a slow one) stops the commands, as long as no other engine has the container and no engine is chosen. A pinned `host` in the config file is honored.
+- `cert-install` skips an NSS database only when it already holds the same root (it compares the fingerprint).
+- The bootstrap prints a manual-install line and clearer messages for an unsupported platform and for a failed test run. The `PATH` lookup of the bootstrap is fixed.
+- A launcher binary is accepted only when its signature verifies with the release keys built into the launcher. The release workflow checks this too, and `ci/check-release-assets.sh` checks the published binaries against the `SHA256_` lines.
+- Release assets on GitHub: four binaries (`dev-proxy-linux-amd64`, `dev-proxy-linux-arm64`, `dev-proxy-darwin-amd64`, `dev-proxy-darwin-arm64`) with `.sig` files, `SHA256SUMS` and `start-proxy.sh`.
+### Accepted differences
+- A failed `stop` exits with code 1.
+- The `list` footer shows the real ports of the container.
+- The launcher prints no engine output lines (container ID, network ID). It has its own messages.
+- `update` pulls the image before it removes the old container, so "Pulling image" comes first.
+- `update` and `self-update` print `Script is up to date (version <v>).` when nothing is newer.
+- Colors and styles appear only in a terminal.
+
 ## 1.3.0-dev.2
 Pre-release. It is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:1.3.0-dev.2`), see [CONTRIBUTING.md](CONTRIBUTING.md).
 ### Enhancements

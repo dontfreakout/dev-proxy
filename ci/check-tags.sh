@@ -92,7 +92,7 @@ while IFS= read -r line || [ -n "$line" ]; do
 		docker.io/*)
 			case "$suffix" in
 			latest) ;;
-			*[!0-9.]* | "" | .* | *. | *..* | *.*.*.*) complain "Docker Hub tag is not :latest or :X.Y.Z: $tag" ;;
+			*[!0123456789.]* | "" | .* | *. | *..* | *.*.*.*) complain "Docker Hub tag is not :latest or :X.Y.Z: $tag" ;;
 			*.*.*) ;;
 			*) complain "Docker Hub tag is not :latest or :X.Y.Z: $tag" ;;
 			esac
