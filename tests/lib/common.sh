@@ -438,13 +438,64 @@ dp_assert_no_container() { # <what>
 # engine events (then a new app gets routed).
 dp_wait_proxy() {
 	_dp_wait_status 200 60 https localhost ||
-		fail "https://localhost did not answer within 60 s; last try: $(dp_status https localhost 2>&1)"
+		dp_fail_proxy "https://localhost did not answer within 60 s; last try: $(dp_status https localhost 2>&1)"
 	dp_wait_events
 }
 
 # Waits until docker-gen in the proxy receives engine events.
 dp_wait_events() {
-	_dp_wait_for_events || fail "docker-gen in $DP_CONTAINER receives no engine events"
+	_dp_wait_for_events || dp_fail_proxy "docker-gen in $DP_CONTAINER receives no engine events"
+}
+
+# Fails with <msg> after it prints the state of the proxy container.
+dp_fail_proxy() { # <msg>
+	dp_dump_proxy
+	fail "$1"
+}
+
+# Prints the state of the proxy container $DP_CONTAINER to stderr, for a wait
+# that failed: the container state, the TCP ports that listen in the container,
+# the listen lines of the nginx configuration on disk (when they have a port
+# that does not listen, nginx did not load this configuration), the result of
+# "nginx -t", the files of conf.d and certs, the processes and the last log
+# lines. The nginx workers and their per-worker log notices (start, exit,
+# signals 17 and 29) are left out, so the lines of docker-gen stay visible.
+# Never fails.
+dp_dump_proxy() {
+	local esc worker_notices
+	esc=$(printf '\033')
+	worker_notices='\[notice\] [0-9]+#[0-9]+: (exit|exiting|gracefully shutting down|start worker process [0-9]+|worker process [0-9]+ exited with code [0-9]+|signal (17|29) .*)$'
+	{
+		echo "--- state of $DP_CONTAINER at $(date -u +%H:%M:%S) UTC"
+		echo "container: $("$DP_ENGINE" inspect --format \
+			'{{.State.Status}} started={{.State.StartedAt}} restarts={{.RestartCount}}' "$DP_CONTAINER" 2>&1)"
+		echo "listening TCP ports in the container: $(_dp_listen_ports)"
+		echo "listen lines of the nginx configuration on disk:"
+		"$DP_ENGINE" exec "$DP_CONTAINER" nginx -T 2>/dev/null | grep -E '^[[:space:]]*listen[[:space:]]' | sort | uniq -c
+		echo "nginx -t:"
+		"$DP_ENGINE" exec "$DP_CONTAINER" nginx -t 2>&1
+		echo "files:"
+		"$DP_ENGINE" exec "$DP_CONTAINER" ls -l --full-time /etc/nginx/conf.d /etc/nginx/certs 2>&1
+		echo "processes (without the nginx workers):"
+		"$DP_ENGINE" top "$DP_CONTAINER" 2>&1 | grep -v 'nginx: worker process'
+		echo "nginx workers: $("$DP_ENGINE" top "$DP_CONTAINER" 2>/dev/null | grep -c 'nginx: worker process')"
+		echo "last 60 log lines (without the nginx notices of single workers):"
+		"$DP_ENGINE" logs --timestamps "$DP_CONTAINER" 2>&1 | sed "s/$esc\[[0-9;]*m//g" |
+			grep -vE "$worker_notices" | tail -n 60
+		echo "--- end of the state of $DP_CONTAINER"
+	} >&2 || true
+}
+
+# Prints the TCP ports that listen in the proxy container (from
+# /proc/net/tcp and /proc/net/tcp6, state 0A), in decimal, or "none".
+_dp_listen_ports() {
+	local hex ports=
+	for hex in $("$DP_ENGINE" exec "$DP_CONTAINER" cat /proc/net/tcp /proc/net/tcp6 2>/dev/null |
+		awk '$4 == "0A" { n = split($2, a, ":"); print a[n] }' | sort -u); do
+		ports="$ports $((16#$hex))"
+	done
+	ports=${ports# }
+	echo "${ports:-none}"
 }
 
 # For the 1.2.12 image: it reloads nginx only when at least one vhost exists
@@ -456,7 +507,7 @@ dp_wait_old_proxy_with_app() { # <app> <host>
 	dp_start_app "$1" "$2" -e VIRTUAL_PORT=80
 	dp_wait_route "$2"
 	_dp_wait_status 200 60 https localhost ||
-		fail "https://localhost did not answer within 60 s; last try: $(dp_status https localhost 2>&1)"
+		dp_fail_proxy "https://localhost did not answer within 60 s; last try: $(dp_status https localhost 2>&1)"
 }
 
 # Socket of the engine, as start-proxy.sh chooses it.
@@ -574,7 +625,7 @@ dp_stop_app() { # <name>
 
 dp_wait_route() { # <host> [path]
 	_dp_wait_status 200 30 https "$1" "${2-}" ||
-		fail "https://$1${2-} did not return 200 within 30 s; last try: $(dp_status https "$1" "${2-}" 2>&1)"
+		dp_fail_proxy "https://$1${2-} did not return 200 within 30 s; last try: $(dp_status https "$1" "${2-}" 2>&1)"
 }
 
 ############################### HTTP ##########################################
