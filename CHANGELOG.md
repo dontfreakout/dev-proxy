@@ -1,14 +1,10 @@
 # Changelog
 
-## 1.3.0-dev.2
-Pre-release. It is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:1.3.0-dev.2`), see [CONTRIBUTING.md](CONTRIBUTING.md).
-### Enhancements
-- `update` keeps the ports of the old container (`HTTP_PORT` and `HTTPS_PORT` of its environment). Before, `update` started the new container on the default ports. A port given with `-s`/`-i` or `SECURE_PORT`/`INSECURE_PORT` wins.
-- `update` downloads the new script first. When it is a newer version, the old script lets the new one do the update (`--prepare-update`, `DEV_PROXY_HANDOVER=1`). Nothing is removed before. When the new script cannot prepare, the update goes on with the old one. The contract is in [CONTRIBUTING.md](CONTRIBUTING.md).
-- Release branches `release/X.Y.x` for maintenance releases. Tags are allowed on `develop` or on the matching release branch. `latest` goes only to the highest stable version, and GHCR `:dev` only to the highest version of all tags.
-
-## 1.3.0-dev.1
-Pre-release. It is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:dev`), see [CONTRIBUTING.md](CONTRIBUTING.md).
+## 1.3.0
+### Upgrade
+- Script 1.1.1 to 1.2.x: run `./start-proxy.sh update`. It updates the script and the image.
+  This first `update` still runs the old script. That script starts the new container on its default ports, or on the ports of `-s`/`-i` and `SECURE_PORT`/`INSECURE_PORT`. If you use other ports, give them to this `update` again, for example `./start-proxy.sh -s 9443 -i 9080 update`. From 1.3.0 on, `update` keeps the ports of the old container.
+- Script older than 1.1.1: it does not update itself. Download the script again (see [Installation](README.md#installation)), then run `./start-proxy.sh update`.
 ### Enhancements
 - Base image updated to nginx-proxy 1.11.8 (Debian 13, nginx 1.31.10, docker-gen 0.18.0). The upstream template is kept, with a dev-proxy override (`/app/dev-proxy.tmpl`) and three checked one-line edits. The build fails when an edit does not apply.
 - New `DEV_PROXY_IMAGE` environment variable for `start-proxy.sh`: runs another image, for example `DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:dev ./start-proxy.sh`
@@ -16,6 +12,9 @@ Pre-release. It is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:dev`), see [CON
 - Expiring and expired root CAs are reported: in the container log, and by `start-proxy.sh` at start. An external root (for example a company CA) is reported as managed elsewhere. The warnings name the root's real file name when `ROOTCA` renames it. The README has the renewal steps.
 - Added tests (`tests/`, `make test`, `make diff-test`), CI guard scripts (`ci/`) and pull request and release workflows. Pre-releases go to GHCR only. Docker Hub receives only `X.Y.Z` and `latest`.
 - Added `docs/compatibility.md` and `CONTRIBUTING.md`
+- `update` keeps the ports of the old container (`HTTP_PORT` and `HTTPS_PORT` of its environment). Before, `update` started the new container on the default ports. A port given with `-s`/`-i` or `SECURE_PORT`/`INSECURE_PORT` wins.
+- `update` downloads the new script first. When it is a newer version, the old script lets the new one do the update (`--prepare-update`, `DEV_PROXY_HANDOVER=1`). Nothing is removed before. When the new script cannot prepare, the update goes on with the old one. The contract is in [CONTRIBUTING.md](CONTRIBUTING.md).
+- Release branches `release/X.Y.x` for maintenance releases. Tags are allowed on `develop` or on the matching release branch. `latest` goes only to the highest stable version, and GHCR `:dev` only to the highest version of all tags.
 ### Bug fixes
 Image:
 - `/certs/` serves only the root certificate (`RootCa.crt`). `.key`, `.pem`, `.srl`, other files and missing paths return 404. Before, a key could be downloaded when its file mode allowed it, and a missing path returned the vhost page.
