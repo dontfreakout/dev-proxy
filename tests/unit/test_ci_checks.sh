@@ -707,8 +707,12 @@ test_changelog_notes_fails_without_a_section() {
 	assert_eq 1 "$status" "exit code for an empty section"
 }
 
+# The real CHANGELOG.md has an entry for the version of start-proxy.sh: the
+# release workflow takes the notes of that entry.
 test_changelog_notes_of_the_real_changelog() {
-	"$CHANGELOG_NOTES" 1.3.0-dev.2 >/dev/null
+	local version
+	version=$(grep -m 1 '^VERSION=' "$DP_REPO/start-proxy.sh" | cut -d = -f 2)
+	"$CHANGELOG_NOTES" "$version" >/dev/null
 	assert_eq 0 $? "exit code"
 }
 
