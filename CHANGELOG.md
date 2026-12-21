@@ -2,8 +2,9 @@
 
 ## 1.3.0
 ### Upgrade
-- Run `./start-proxy.sh update`. It updates the script and the image.
-- The first `update` from 1.2.x or older still runs the old script. That script starts the new container on its default ports (or the ports of `-s`/`-i` and `SECURE_PORT`/`INSECURE_PORT`). If you use other ports, give them to this `update` again, for example `./start-proxy.sh -s 9443 -i 9080 update`. From 1.3.0 on, `update` keeps the ports of the old container.
+- Script 1.1.1 to 1.2.x: run `./start-proxy.sh update`. It updates the script and the image.
+  This first `update` still runs the old script. That script starts the new container on its default ports, or on the ports of `-s`/`-i` and `SECURE_PORT`/`INSECURE_PORT`. If you use other ports, give them to this `update` again, for example `./start-proxy.sh -s 9443 -i 9080 update`. From 1.3.0 on, `update` keeps the ports of the old container.
+- Script older than 1.1.1: it does not update itself. Download the script again (see [Installation](README.md#installation)), then run `./start-proxy.sh update`.
 ### Enhancements
 - Base image updated to nginx-proxy 1.11.8 (Debian 13, nginx 1.31.10, docker-gen 0.18.0). The upstream template is kept, with a dev-proxy override (`/app/dev-proxy.tmpl`) and three checked one-line edits. The build fails when an edit does not apply.
 - New `DEV_PROXY_IMAGE` environment variable for `start-proxy.sh`: runs another image, for example `DEV_PROXY_IMAGE=ghcr.io/dontfreakout/dev-proxy:dev ./start-proxy.sh`
