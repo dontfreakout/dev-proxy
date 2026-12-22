@@ -4,28 +4,26 @@ set -e
 RETRY_INTERVAL=2
 RETRY_MAX=3
 
-# Prints the server names in the nginx configuration, one per line, without
-# localhost and 127.0.0.1. No names is a valid result (zero vhosts), but right
-# after the start docker-gen may not have written the configuration yet, so it
-# tries again while "nginx -T" fails or finds no names.
+# Reads an nginx configuration and prints its distinct server names, one per
+# line, without localhost and 127.0.0.1.
+function server_names() {
+	sed -nr "s/^\s+server_name\s+([^_ ]+)\s*;/\1/p" | uniq |
+		grep -v -E '^(localhost|127\.0\.0\.1)$' || true
+}
+
+# Prints the nginx configuration. One without server names is a valid result
+# (zero vhosts), but right after the start docker-gen may not have written the
+# configuration yet, so it tries again while "nginx -T" fails or finds no names.
 # Returns 1 when "nginx -T" failed on the last try.
-function get_domains_with_retry() {
+function get_config_with_retry() {
 	local retry_count=$RETRY_MAX
-	local config domains status
+	local config status
 
 	while [ "$retry_count" -gt 0 ]; do
 		status=0
-		domains=
-		if config=$(nginx -T 2>/dev/null); then
-			# Retrieve a list of distinct server names from the nginx configuration.
-			# Remove localhost from the list, if present.
-			domains=$(echo "$config" | sed -nr "s/^\s+server_name\s+([^_ ]+)\s*;/\1/p" | uniq |
-				grep -v -E '^(localhost|127\.0\.0\.1)$' || true)
-		else
-			status=1
-		fi
+		config=$(nginx -T 2>/dev/null) || status=1
 
-		if [ "$status" -eq 0 ] && [ -n "$domains" ]; then
+		if [ "$status" -eq 0 ] && [ -n "$(server_names <<<"$config")" ]; then
 			break
 		fi
 
@@ -40,9 +38,15 @@ function get_domains_with_retry() {
 		echo "show-vhosts.sh: nginx -T failed: cannot read the nginx configuration" >&2
 		return 1
 	fi
-	if [ -n "$domains" ]; then
-		echo "$domains"
-	fi
+	echo "$config"
+}
+
+# The server names of get_config_with_retry; prints nothing for zero vhosts.
+function get_domains_with_retry() {
+	local config
+
+	config=$(get_config_with_retry) || return 1
+	server_names <<<"$config"
 }
 
 # One server name per line. With no names (or when nginx -T fails) it prints
@@ -87,19 +91,24 @@ function print() {
 	} END{ print y }' # END clause to ensure the last part is also printed out.
 }
 
-# A JSON array; "[]" when there are no server names.
+# A JSON array; "[]" when there are no server names:
+#   [{"name": "example.com", "url": "$PROTOCOL://example.com:$PORT"}]
+# A host with the Compose project label also has "project", and "service" when
+# that label exists. They come from the "# dev-proxy-vhost:" comment lines that
+# dev-proxy.tmpl writes into the nginx configuration.
 function print_json() {
-	local domains
+	local config
 
-	domains=$(get_domains_with_retry) || return 1
+	config=$(get_config_with_retry) || return 1
 
-	# Process the list of server names and format as JSON [{"name": "example.com", "url": "$PROTOCOL://example.com:$PORT"}]
-	echo "$domains" | jq -R -s -c '
+	server_names <<<"$config" | jq -R -s -c \
+		--slurpfile compose <(sed -n 's/^# dev-proxy-vhost: //p' <<<"$config") '
+		($compose | map({(.name): del(.name)}) | add // {}) as $labels |
 		[split("\n")[] | select(length > 0) |
 		{
 			"name": .,
 			"url": "'"$PROTOCOL"'://\(.)'"$PORT"'"
-		}] '
+		} + ($labels[.] // {})] '
 }
 
 if [ -n "$HTTPS_PORT" ]; then

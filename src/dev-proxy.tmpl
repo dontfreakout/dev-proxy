@@ -11,6 +11,11 @@
      * - localhost over HTTPS: the vhost page.
      * They come first in the config, so nginx uses them for unknown hosts.
      * No `default_server` on a listen (see the comment in nginx.tmpl).
+     *
+     * Before them, one comment line for each host whose container has the
+     * Compose project label. /app/show-vhosts.sh --json reads these lines:
+     *   # dev-proxy-vhost: {"name":"<host>","project":"<project>","service":"<service>"}
+     * toJson keeps the free text of a label on this one comment line.
      */}}
 {{- define "fallback_server" }}
     {{- $globals := . }}
@@ -19,6 +24,29 @@
     {{- $certOk := and (exists (printf "/etc/nginx/certs/%s.crt" $certName)) (exists (printf "/etc/nginx/certs/%s.key" $certName)) }}
     {{- $httpPort := $globals.config.external_http_port }}
     {{- $httpsPort := $globals.config.external_https_port }}
+
+    {{- range $hostname, $vhost := $globals.vhosts }}
+        {{- $containers := list }}
+        {{- range $vhost.paths }}
+            {{- range .ports }}
+                {{- $containers = concat $containers . }}
+            {{- end }}
+        {{- end }}
+        {{- /* Several projects or services: the first by name ("range" sorts a map). */}}
+        {{- range $project, $projectContainers := groupByLabel $containers "com.docker.compose.project" }}
+            {{- $info := dict "name" $hostname "project" $project }}
+            {{- range $service, $_ := groupByLabel $projectContainers "com.docker.compose.service" }}
+                {{- $info = set $info "service" $service }}
+                {{- break }}
+            {{- end }}
+            {{- /* nginx refuses a comment line of 4096 bytes and more */}}
+            {{- $json := toJson $info }}
+            {{- if lt (len $json) 4000 }}
+# dev-proxy-vhost: {{ $json }}
+            {{- end }}
+            {{- break }}
+        {{- end }}
+    {{- end }}
 
     {{- /* Target of the redirects to the vhost page */}}
     {{- $vhostPage := printf "http://localhost:%s" $httpPort }}
