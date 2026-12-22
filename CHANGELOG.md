@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 1.4.0-dev.2
+Pre-release. The image is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:1.4.0-dev.2`). There is also a GitHub pre-release with the launcher binaries. See [CONTRIBUTING.md](CONTRIBUTING.md).
 ### Enhancements
 - New vhost page with two views: project cards (the first view) and a list. An icon in the top bar switches them, and the page remembers the choice. In the cards, each project has its own color. The rows show the service name first, and have a button that copies the URL.
 - The vhost page has a search field for services, projects and hosts, and works with the keyboard: `/`, the arrow keys, `Enter`, `Ctrl+Enter` and `Esc`.
