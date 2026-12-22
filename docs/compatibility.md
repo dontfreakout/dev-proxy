@@ -31,7 +31,7 @@ The image must keep the following:
 | `/bin/bash`, `/app/show-vhosts.sh` | `start-proxy.sh list` runs `/app/show-vhosts.sh` through `exec`. Other launchers may run `/app/show-vhosts.sh --list` without a TTY. The flags `--list` and `--json` and their output formats stay. With no vhosts, `--list` prints `No server names found in the nginx configuration.` on stdout and exits with code 1, as in 1.2.12; `--json` prints `[]` and exits with code 0. |
 | `LABEL version` | Old scripts read it with `inspect --format {{.Config.Labels.version}}`. |
 | Default entrypoint and command | Clients do not override them. A container restart (`unless-stopped`) works. |
-| `http(s)://localhost[:port]/` | Shows the vhost page. `/vhosts.json` is a JSON array, `[{"name": "...", "url": "..."}]`, and `[]` when there are no vhosts. |
+| `http(s)://localhost[:port]/` | Shows the vhost page. `/vhosts.json` is a JSON array, `[{"name": "...", "url": "..."}]`, and `[]` when there are no vhosts. An entry also has `project` and `service` when the container of the host has the Compose labels `com.docker.compose.project` and `com.docker.compose.service`. More optional keys can follow, so clients must ignore unknown keys. |
 | `/certs/RootCa.crt` | Downloadable from the vhost page, with the no-cache headers of the vhost page (`Cache-Control: no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0` and `Pragma: no-cache`), so a browser gets a renewed root. It is the only file served under `/certs/`. Every other path under `/certs/` returns 404. |
 | Unknown host | HTTP 301 to `https://localhost[:HTTPS_PORT]` when the shared certificate exists, else to `http://localhost:<HTTP_PORT>`. Over HTTP and HTTPS. |
 | Upstream variables | `VIRTUAL_HOST` (comma list), `VIRTUAL_PORT` and `VIRTUAL_PROTO` keep their meaning. `VIRTUAL_PROTO` accepts `http`, `https`, `uwsgi`, `fastcgi` and `grpc`. |
@@ -119,7 +119,9 @@ Go tests run with `make test-go` (`go test ./...`). Integration cases are in `te
 | FastCGI, no keepalive, no buffering, `X-Forwarded-Host` with port (this assertion runs only when the HTTPS port is not 443), websocket, `ca.crt` does not enable client certificates | `tests/cases/compat_upstream.sh` |
 | Apps that start at the same moment get one shared certificate | `tests/cases/concurrent_start.sh` |
 | Only `RootCa.crt` is served under `/certs/`, with no-cache headers, no key and no fallback page, also for a foreign root with a `0644` key | `tests/cases/certs_exposure.sh` |
-| Vhost page without internet (local Tailwind) | `tests/cases/offline_page.sh` |
+| Vhost page without internet: styles and scripts come from the image only | `tests/cases/offline_page.sh` |
+| `project` and `service` in `/vhosts.json` and `show-vhosts.sh --json`, also for one host in two projects and for special characters in a label | `tests/cases/compose_projects.sh` |
+| Groups, icons, search and keyboard rules of the vhost page (`src/html/js/hosts.js`; needs Node.js, skipped without it, but not in CI) | `tests/unit/test_vhost_page.sh` |
 | Zero vhosts: `[]`, the `--list` answer of 1.2.12, exit codes, the last line of `start-proxy.sh list`, nginx reload after the last app stops | `tests/cases/zero_vhosts.sh` |
 | Root CA reuse, 10-year roots, warnings in the log and in the script, no replacement of roots, a failed openssl step keeps the old certificate | `tests/cases/root_ca.sh` |
 | A failed replacement of the shared certificate restores the old key; a failed write of `/vhosts.json` still reloads nginx and fails the notify script | `tests/cases/publish_failures.sh` |
