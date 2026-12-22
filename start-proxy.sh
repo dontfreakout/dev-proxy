@@ -10,11 +10,11 @@
 # Old scripts and the Go launcher (internal/update/bootstrap.go) read this file
 # this way. "ci/check-version.sh --bootstrap" checks it. Do not use the version
 # text with "=" in a line above the version line.
-VERSION=1.4.0-dev.1
-SHA256_linux_amd64=92fe34d497f160ab7f0ace953a988a82ddda206a0ab0e28107facc5266c9542c
-SHA256_linux_arm64=12dd567b7ad49649c4a4397d4cae83fb61b44e16ea042d9dcfd4c6db425dd532
-SHA256_darwin_amd64=ee454d31f74f87635155a97223b0ece8ca34207d9fe15524dd2c2abc2dcfb9f9
-SHA256_darwin_arm64=020b73d781c1e0ebd77ae4e82035a98e2dc5ed25b20b4345dcca972d3bbe55a0
+VERSION=1.4.0-dev.2
+SHA256_linux_amd64=7d30e9cf57078061ab760d99d57aa56113c37703deb280789b9250c7e6bb8af5
+SHA256_linux_arm64=b6d0131cfaf21c3b4f51f2b45406530c03ac97c41994a2b8e546e65805d9b8e4
+SHA256_darwin_amd64=fd6bf4c30b12936799a49b28c3553cd613bdc57f410e273c53fdae78b0964211
+SHA256_darwin_arm64=73bcfd0f8a91127813ff1fe86ec6dd25366959f5390ffe158ef52f6a265600e6
 set -e
 
 RELEASE_URL=${DEV_PROXY_TEST_RELEASE_URL:-https://github.com/dontfreakout/dev-proxy/releases/download}
