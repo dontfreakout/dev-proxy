@@ -16,7 +16,7 @@ The pull request workflow (`.github/workflows/pr.yml`) runs on pull requests to 
 
 ```sh
 make lint        # shellcheck 0.11.0 in a container (SHELLCHECK=shellcheck runs a local binary)
-make test-unit   # unit tests, no container engine needed
+make test-unit   # unit tests, no container engine needed (the vhost page tests need Node.js)
 make build       # build the test image dev-proxy:test
 make test        # integration tests
 make diff-test   # compare with dontfreakout/dev-proxy:1.2.12

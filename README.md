@@ -175,6 +175,19 @@ This will download docker image and start the proxy with default settings.
 
 ### Open the proxy localhost page
 After starting the proxy, you can open the [localhost](https://localhost) page in your browser to see all available vhosts.
+The page groups the vhosts by Docker Compose project. A vhost without a Compose project is in the group of its domain.
+
+The icons in the top bar switch between project cards and a list. The page needs a browser version from 2024 or later. You can use it with the keyboard:
+
+| Key | Action |
+|---|---|
+| `/` | Go to the search field |
+| `↑` `↓` | Move through the services, or through the search results |
+| `←` `→` in the cards | Go to the project beside |
+| `→` in the list | Open the project, go to the next column, or go to the next project |
+| `←` in the list | Go to the column before, or close the project |
+| `Enter`, `Ctrl+Enter` (macOS: `Cmd+Enter`) | Open the service, here or in a new tab |
+| `Esc` | Clear the search, or go back to the search field |
 
 (Note: If you are using a different port for the proxy, you need to change the URL accordingly, e.g. `https://localhost:8443`)
 

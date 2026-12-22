@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+### Enhancements
+- New vhost page with two views: project cards (the first view) and a list. An icon in the top bar switches them, and the page remembers the choice. In the cards, each project has its own color. The rows show the service name first, and have a button that copies the URL.
+- The vhost page has a search field for services, projects and hosts, and works with the keyboard: `/`, the arrow keys, `Enter`, `Ctrl+Enter` and `Esc`.
+- The vhost page uses a small CSS file and not the Tailwind script (419 KB) any more. It needs a browser version from 2024 or later (Chrome 123, Firefox 120, Safari 17.5).
+- The vhost page groups hosts by Compose project (the container label `com.docker.compose.project`). A host without this label stays in the group of its base domain, as before. Before, all hosts of one domain were in one group, also when they came from different projects.
+- `/vhosts.json` and `show-vhosts.sh --json` have the optional keys `project` and `service` for containers with the Compose labels. `name` and `url` do not change.
+### Bug fixes
+- The vhost page finds the icon also for names such as `api-myapp.example.com`. It uses the first label of the host name, then the Compose service, then the first word of each. `vite` has the frontend icon.
+- When the proxy does not answer, the vhost page keeps the last list and says so. Before, it said "No virtual hosts found".
+
 ## 1.4.0-dev.1
 Pre-release. The image is on GHCR only (`ghcr.io/dontfreakout/dev-proxy:1.4.0-dev.1`). There is also a GitHub pre-release with the launcher binaries. See [CONTRIBUTING.md](CONTRIBUTING.md).
 ### Enhancements
